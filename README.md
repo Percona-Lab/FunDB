@@ -22,7 +22,7 @@ mysql -h127.0.0.1 -uroot -p --get-server-public-key      # the password is in /e
 ```
 
 A server with 1 GB of memory is enough to start. There is also a container image. [Installing](docs/operations.md#installing) has the details, and how to set up a cluster.
-If the [releases](https://github.com/Percona-Lab/FunDB/releases) have no packages yet, `packaging/build.sh` makes them after `make fdb`.
+The packages are with the [releases](https://github.com/Percona-Lab/FunDB/releases).
 
 ### From source
 
@@ -115,8 +115,11 @@ to run it and what still differs.
 
 ## Documentation
 
+Also as a website: **[percona-lab.github.io/FunDB](https://percona-lab.github.io/FunDB/)**
+
 | | |
 |---|---|
+| [Design](docs/design.md), [deployment](docs/deployment.md), [comparison](docs/compare.md) | the decisions and their price, what runs where, FunDB beside Vitess, TiDB, OceanBase, NDB Cluster, Galera and InnoDB Cluster |
 | [Operations guide](docs/operations.md) | installing, options, sizing, monitoring, backup, upgrades, troubleshooting |
 | [Compatibility](docs/compatibility.md), [additions from MariaDB](docs/mariadb.md), [spatial data](docs/spatial.md) | for those who move or write applications |
 | [Replication](docs/replication.md) | with MySQL and MariaDB, moving to FunDB and back |

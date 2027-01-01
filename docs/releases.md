@@ -19,7 +19,7 @@ Each release has the same parts, and leaves out those with nothing to say:
 An AI agent that is connected to FunDB reads the notes up to the version of its server with the tool `documentation`, page `releases`, section `27.1.1`. Those of later releases are in
 [this file on GitHub](https://github.com/Percona-Lab/FunDB/blob/main/docs/releases.md).
 
-## 27.1.1 (not released yet)
+## 27.1.1 (2027-01-01)
 
 The first release with a number. FunDB is experimental and not for production.
 
@@ -47,6 +47,25 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 * **Ways to move in and out:** [replication](replication.md) in both directions, a channel that begins with a copy of the source, fast [loads](operations.md#load-data), and [exports](operations.md#exporting-data).
 * **Packages** for Debian, Ubuntu and RHEL-like systems, and a container image: [installing](operations.md#installing). `fundb-setup single` sets up a machine.
 * **Metrics, a dashboard, an [MCP server and skills](agents.md)** for AI agents.
+* **Faster queries** where many rows are looked up by key: joins, `LEFT JOIN`, and `LIMIT` over an index. Small transactions of few connections also wait less. The database of a real web application needs 22% less time per day; [what we found](performance.md).
+* **Schema changes with thousands of tables** take a third of the time or less: a cluster with 5,000 tables needed 105 ms for a `CREATE TABLE` and now 33 ms. Definitions that did not change are not decoded again.
+* **Indexes on empty tables** are added in one transaction instead of several, which takes about 40% less time. Migrations of frameworks add many.
+
+### Fixed
+
+* **Long transactions could read old values or miss rows** while the changes of a large transaction were being moved to their place. It needed both `fundb_long_transactions` and [large transactions](operations.md#large-transactions), which are off by default, and was rare.
+* `SELECT ... FOR UPDATE` fails with error 1792 in a read-only transaction, as in MySQL. It used to run.
+* A parameter that a client sends as `DATE` stays a date: `CAST(? AS CHAR)` gave `2025-09-19 00:00:00.000000` instead of `2025-09-19`.
+* An `INSERT` can leave out an `ENUM` column that is `NOT NULL` and has no default: it gets the first member, as in MySQL. It used to fail with error 1364.
+* `SHOW CREATE TABLE` lists foreign keys by name, as MySQL does.
+* If the global `sql_mode` has `NO_BACKSLASH_ESCAPES`, clients are told when they connect, so that they quote texts in the right way.
+* `LIMIT ?` in prepared statements works with clients that send numbers as the server asks for them, such as new versions of node-mysql2.
+* Clients can turn several statements per query on and off while connected (`COM_SET_OPTION`), as Rails does to load fixtures and Diesel for migrations.
+* `KILL` also ends a connection whose client has not sent the whole file for `LOAD DATA LOCAL`. It used to stay until the client went on.
+* Transactions that insert the same key of a unique index at the same time wait for each other, as in MySQL: the second gets error 1062
+  at its `INSERT`. It used to get error 1213 at `COMMIT`.
+* **FoundationDB's log process did not start** where `fundb-setup single` was used on a machine with at least 4 cores and about 4 to 11 GB. The storage process did the work of both, so writes were slower; no data is at risk. `ps -C fdbserver -o args` shows
+  two processes if all is well. To repair it, run `fundb-setup write -force`, which also keeps the old file, then `systemctl restart fundb`.
 
 ### Security
 
@@ -57,6 +76,7 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 ### Known problems
 
 * A transaction or query ends after 5 seconds and can write 10 MB, unless [long](operations.md#long-transactions) and [large transactions](operations.md#large-transactions) are turned on.
+* Schema changes do not wait for each other. With thousands of tables and several clients that change definitions at the same time, some take seconds and a few fail with error 1213: repeat those.
 * More is in [what differs](compatibility.md#what-differs-in-all-modes).
 
 ### Made with

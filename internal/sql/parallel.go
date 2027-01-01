@@ -93,7 +93,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 				return nil, false, err
 			}
 			if found != nil {
-				read, _, _ := r.readSearch(first, found)
+				read, _, _ := r.readSearch(first, first.path, found)
 				cost = max(cost, read)
 			}
 		}
@@ -125,7 +125,7 @@ func (r *running) split() (pieces []piece, ok bool, err error) {
 	most := piecesPerCore * runtime.GOMAXPROCS(0)
 	first := r.sources[r.order[0]]
 	if found != nil {
-		if _, _, sieve := r.readSearch(first, found); sieve {
+		if _, _, sieve := r.readSearch(first, first.path, found); sieve {
 			for _, ranges := range r.planner.statistics(first.table).Split(nil, found.Range(first.table), most) {
 				pieces = append(pieces, piece{ranges: ranges})
 			}
@@ -279,7 +279,7 @@ func (r *running) parts(src *source, p *path, n int) (parts [][]fdb.KeyRange, fu
 
 // batches joins the sources from level on to the rows in batch.
 func (r *running) batches(level int, batch [][]store.Row, fn func() error) error {
-	for part := range slices.Chunk(batch, 128) {
+	for part := range slices.Chunk(batch, joinBatch) {
 		if level > r.last {
 			for _, rows := range part {
 				if err := r.check(); err != nil {
@@ -292,7 +292,7 @@ func (r *running) batches(level int, batch [][]store.Row, fn func() error) error
 			}
 			continue
 		}
-		if err := r.join(level, part, 128, fn); err != nil {
+		if err := r.join(level, part, joinBatch, fn); err != nil {
 			return err
 		}
 	}
@@ -664,7 +664,7 @@ func (o *onceRows) load(r *running, src *source) error {
 		}
 		begin, lookups := nanos(), int64(0)
 		if o.later {
-			lookups = o.probes.Load() - 1
+			lookups = o.probes.Load()
 		}
 		o.err = o.fill(r, src)
 		r.env.measure.whole(r.block, slices.Index(r.sources, src), o.read.Load(), o.kept.Load(), lookups, nanos()-begin, o.took)
@@ -672,11 +672,34 @@ func (o *onceRows) load(r *running, src *source) error {
 	return o.err
 }
 
-// pays reports whether so many rows have been looked up that reading the whole
-// source would have cost no more, which the planner did not expect. From then on
-// that is what happens, so a wrong estimate costs at most twice the time.
-func (o *onceRows) pays(src *source) bool {
-	return float64(o.probes.Add(1))*src.each > src.setup
+// expect tells that n rows are about to be looked up, all at the same time. If reading the whole
+// source costs no more than that and what was spent before, this is what happens from then on,
+// unless the join is nearly done. The planner did not expect so many rows, or the statement may end
+// early. So a wrong estimate costs about twice the time.
+//
+// If it did expect them, and plans to read everything, it is enough that the other shares of the work
+// together would need so many lookups if each had as many rows as this one.
+func (o *onceRows) expect(src *source, n, shares int) {
+	if o.whole.Load() {
+		return
+	}
+	cost := float64(n) * src.each
+	if n < inFlight { // otherwise the next ones are on their way before these have arrived
+		cost += costTrip
+	}
+	if src.lookup != nil && (n == joinBatch || float64(n*shares)*src.each > src.setup) || float64(o.spent.Add(int64(cost))) > src.setup && o.left(src, n)*src.each > src.setup {
+		o.whole.Store(true)
+	} else {
+		o.probes.Add(int64(n))
+	}
+}
+
+// left guesses how many lookups there are still to come if the next are n: what is left of those that
+// the planner expects. If there are more than that, then twice the excess, so a few rows more do
+// not count as a wrong estimate.
+func (o *onceRows) left(src *source, n int) float64 {
+	seen := float64(o.probes.Load())
+	return max(src.before-seen, 2*(seen+float64(n)-src.before))
 }
 
 type hashedRow struct {
@@ -756,7 +779,7 @@ func (o *onceRows) fill(r *running, src *source) (err error) {
 				return err
 			}
 		}
-		if o.path.any != nil {
+		if o.path.any != nil || o.path.search != nil {
 			if o.reader, _, err = src.openAlong(o.path, r.env, r, false, false, false, 0); err != nil {
 				return err
 			}

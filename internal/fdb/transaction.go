@@ -203,6 +203,16 @@ func (t Transaction) SetReadVersion(version int64) {
 	t.prepare(func(p *C.FDBTransaction) { C.fdb_transaction_set_read_version(p, C.int64_t(version)) })
 }
 
+// StartAt is SetReadVersion for a transaction that begins. It makes a difference only to which
+// C transaction reads, see reader.
+func (t Transaction) StartAt(version int64) {
+	t.version = version
+	t.prepare(func(p *C.FDBTransaction) { C.fdb_transaction_set_read_version(p, C.int64_t(version)) })
+}
+
+// Starts tells whether the version is still open. It is not once SetReadVersion or StartAt has been used.
+func (t Transaction) Starts() bool { return !t.versioned && t.version == 0 }
+
 // Commit makes the changes permanent.
 func (t Transaction) Commit() FutureNil {
 	return FutureNil{ask(t.transaction, takeNothing, func(p *C.FDBTransaction) *C.FDBFuture { return C.fdb_transaction_commit(p) })}

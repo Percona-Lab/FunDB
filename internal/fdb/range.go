@@ -168,8 +168,20 @@ func (i *RangeIterator) fetch() {
 		i.r.begin = after(last)
 	}
 	i.iteration++
-	i.next = i.r.t.request(i.r.begin, i.r.end, i.r.options, i.r.how, i.iteration)
+	o, iteration := i.r.options, i.iteration
+	if o.Mode == StreamingModeIterator {
+		// The C library would begin with 4 kB and go on with half as much more each time. But a round trip
+		// takes as long as reading 20 to 30 kB, so whoever needs more than the first answer gets
+		// that much, and then as much as others.
+		if iteration = 6; i.iteration > 2 {
+			o.Mode = StreamingModeWantAll
+		}
+	}
+	i.next = i.r.t.request(i.r.begin, i.r.end, o, i.r.how, iteration)
 }
+
+// Requests returns how many requests there were so far.
+func (i *RangeIterator) Requests() int { return i.iteration }
 
 // Get returns the next key and value, after Advance has returned true.
 func (i *RangeIterator) Get() (kv KeyValue, err error) {

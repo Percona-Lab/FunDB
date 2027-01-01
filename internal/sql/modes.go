@@ -113,14 +113,20 @@ func (s *Session) setModes(text string) error {
 	}
 	s.modes = m
 	s.parser.SetSQLMode(m.parser)
-	if s.conn != nil {
-		if m.parser.HasNoBackslashEscapesMode() { // clients need it to quote text
-			s.conn.SetStatus(mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED)
-		} else {
-			s.conn.UnsetStatus(mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED)
-		}
+	if s.conn != nil { // clients need it to quote text
+		s.conn.UnsetStatus(mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED)
+		s.conn.SetStatus(s.InitialStatus() & mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED)
 	}
 	return nil
+}
+
+// InitialStatus is what a client is told about the session when it connects.
+func (s *Session) InitialStatus() uint16 {
+	status := uint16(mysql.SERVER_STATUS_AUTOCOMMIT)
+	if s.modes.parser.HasNoBackslashEscapesMode() {
+		status |= mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED
+	}
+	return status
 }
 
 // assign converts v for storage in column c by the rules of the SQL mode.

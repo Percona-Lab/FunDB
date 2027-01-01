@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
 
 	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/store"
@@ -24,8 +25,9 @@ type running struct {
 	*block
 	env     *env
 	locking bool
-	partial bool // the reader may stop early
-	limit   int  // rows needed from the first source if all of them qualify, or 0
+	partial bool   // the reader may stop early
+	limit   int    // rows needed from the first source if all of them qualify, or 0
+	want    uint64 // rows of the result that LIMIT leaves
 	reverse bool
 	once    []*onceRows   // per source
 	full    bool          // the first source's path was followed completely
@@ -33,6 +35,7 @@ type running struct {
 	last    int           // the level of the join that gives the result
 	// For work on several cores, see split:
 	spread  bool // hash tables are filled by several workers
+	shares  int  // pieces that the work was cut into, 0: none
 	readers []*store.Txn
 	rest    []fdb.KeyRange // of the first source, for later pieces
 	tx      *store.Txn     // where this worker reads
@@ -45,9 +48,12 @@ type running struct {
 type onceRows struct {
 	path   *path
 	reader *reader
-	// later tells that rows are looked up one by one first. probes counts them.
+	// later tells that rows are looked up one by one first, until whole does. probes counts
+	// those rows, and spent has the microseconds that they cost.
 	later   bool
+	whole   atomic.Bool
 	probes  atomic.Int64
+	spent   atomic.Int64
 	parts   [][]fdb.KeyRange // instead, for several workers
 	loading sync.Once
 	err     error
@@ -109,6 +115,10 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 	if err != nil || limit == 0 && !b.calc {
 		return err
 	}
+	r.want = limit
+	if offset < 1<<20 && limit < 1<<20 {
+		r.want += offset
+	}
 	r.reverse = b.reverse && (b.sorted || b.extreme)
 	if !b.calc && !b.grouped && b.windows == nil && b.sorted && !b.distinct && b.limit != nil && limit < 1<<20 && offset < 1<<20 {
 		r.partial = true
@@ -145,6 +155,7 @@ func (b *block) run(x *execution, outer *env, emit func(*env, []store.Value) err
 		var several bool
 		if pieces, several, err = r.split(); err == nil && several {
 			for err == nil && len(pieces) > 0 {
+				r.shares = len(pieces)
 				if err = r.rowsAtOnce(pieces, out); r.meter != nil {
 					r.meter.shared(len(pieces))
 				}
@@ -341,9 +352,9 @@ func (r *running) joined(fn func() error) error {
 	if len(r.sources) == 1 {
 		return r.single(fn)
 	}
-	size := 128
+	size := joinBatch
 	if r.partial {
-		size = 4
+		size = int(min(max(r.want, 4), inFlight))
 	}
 	return r.join(0, [][]store.Row{r.env.rows}, size, fn)
 }
@@ -354,13 +365,15 @@ func (r *running) prepare() error {
 	for _, n := range r.order[1:] {
 		src := r.sources[n]
 		if !src.once {
-			if src.whole != nil && !r.partial && !r.locking {
+			if src.whole != nil && !r.locking {
 				r.once[n] = &onceRows{path: src.whole, later: true}
 			}
 			continue
 		}
-		o := &onceRows{path: src.path}
-		r.once[n] = o
+		o := &onceRows{path: src.path, later: src.lookup != nil && !r.locking}
+		if r.once[n] = o; o.later {
+			continue
+		}
 		if src.table == nil {
 			continue
 		}
@@ -421,15 +434,23 @@ func (r *running) single(fn func() error) error {
 	}
 }
 
+// lookups is the path for the rows that join a single one.
+func (src *source) lookups() *path {
+	if src.lookup != nil {
+		return src.lookup
+	}
+	return src.path
+}
+
 // open starts reading source n for the current row of the sources before it.
 func (r *running) open(level, n int) (*reader, error) {
 	src := r.sources[n]
-	if once := r.once[n]; once != nil && (!once.later || once.pays(src)) {
+	if once := r.once[n]; once != nil && (!once.later || once.whole.Load()) {
 		return once.match(r, src)
 	}
 	if level == 0 && r.piece != nil && src.table != nil && src.path.search != nil {
 		found, err := r.env.search(src.path.search, r.env, r.locking)
-		return src.openSearch(r, found, r.piece, false), err
+		return src.openSearch(r, src.path, found, r.piece, false), err
 	}
 	if level == 0 && r.piece != nil {
 		return src.readPiece(r, src.path, r.piece.ranges)
@@ -439,7 +460,7 @@ func (r *running) open(level, n int) (*reader, error) {
 		return &reader{rows: rows}, err
 	}
 	if level > 0 {
-		rd, _, err := src.open(r.env, r, r.partial, false, false, 0)
+		rd, _, err := src.openAlong(src.lookups(), r.env, r, r.partial, false, false, 0)
 		return rd, err
 	}
 	rd, full, err := src.open(r.env, r, r.partial, r.extreme || r.orderBy != nil && r.sorted, r.reverse, r.limit)
@@ -457,6 +478,11 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 	case src.round != nil:
 		return r.env.lastRound(src.round), nil
 	case src.virtual != nil:
+		if src.some != nil {
+			if wanted := r.tablesWanted(src); wanted != nil {
+				return src.some(r.env.execution, src.used, wanted)
+			}
+		}
 		return src.virtual(r.env.execution, src.used)
 	case src.compute != nil:
 		return src.compute(r.env.execution, outer)
@@ -478,6 +504,44 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 		return r.env.keep(vals)
 	})
 	return rows, err
+}
+
+// tablesWanted tells from conditions such as TABLE_SCHEMA = 'a' which tables a source in
+// information_schema is asked about, nil: all. The conditions are still to be checked.
+func (r *running) tablesWanted(src *source) func(*store.Table) bool {
+	n := slices.Index(r.sources, src)
+	names := map[string][]string{} // by column
+	for _, c := range src.where {
+		for _, k := range c.keys {
+			if k.src != n || k.op != opcode.EQ || len(k.cols) != 1 || k.deps != 0 {
+				continue
+			}
+			column := src.cols[k.cols[0]].name
+			if _, known := names[column]; known || column != "TABLE_SCHEMA" && column != "TABLE_NAME" {
+				continue
+			}
+			list := []string{}
+			for _, v := range k.vals {
+				one, err := v[0].eval(r.env)
+				if err != nil || one.K != store.String {
+					list = nil
+					break
+				}
+				list = append(list, one.S)
+			}
+			if list != nil {
+				names[column] = list
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	in := func(name, column string) bool {
+		list, known := names[column]
+		return !known || slices.ContainsFunc(list, func(one string) bool { return store.CompareText(one, name, store.IgnoreCasePad) == 0 })
+	}
+	return func(t *store.Table) bool { return in(t.Schema, "TABLE_SCHEMA") && in(t.Name, "TABLE_NAME") }
 }
 
 // match returns those rows of a source read once that can join the current
@@ -511,6 +575,11 @@ func appendHashKey(b []byte, v store.Value) []byte {
 	return appendWeight(b, v, false)
 }
 
+const (
+	joinBatch  = 512     // rows joined together
+	mostJoined = 1 << 20 // bytes of their last parts, about
+)
+
 // join extends each partial row in batch by the source at the given level.
 // It works on batches so that the reads for many rows are under way at once.
 func (r *running) join(level int, batch [][]store.Row, size int, fn func() error) error {
@@ -525,25 +594,42 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 	last := level == r.last
 	m := r.meter
 	readers := make([]*reader, len(batch))
-	for i, rows := range batch {
-		r.env.rows = rows
-		var err error
-		if readers[i], err = r.open(level, n); err != nil {
-			return err
+	path := src.lookups()
+	if once := r.once[n]; once != nil && once.later {
+		once.expect(src, len(batch), max(r.shares, 1))
+	}
+	// open has more readers on their way as soon as half of the others are done, so that requests
+	// go on while rows are looked at.
+	opened := 0
+	open := func(i int) error {
+		if opened == len(batch) || opened-i > inFlight/2 {
+			return nil
 		}
+		for ; opened < min(i+inFlight, len(batch)); opened++ {
+			r.env.rows = batch[opened]
+			var err error
+			if readers[opened], err = r.open(level, n); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := open(0); err != nil {
+		return err
 	}
 	var next [][]store.Row
+	held := 0
 	push := func(rows []store.Row) error {
 		if last {
 			return fn()
 		}
 		next = append(next, slices.Clone(rows))
-		if len(next) < size {
+		if held += rowBytes(rows[n]); len(next) < size && held < mostJoined {
 			return nil
 		}
 		full := next
-		next = nil
-		size = min(size*2, 128)
+		next, held = nil, 0
+		size = min(size*4, joinBatch)
 		return r.join(level+1, full, size, fn)
 	}
 	if m != nil {
@@ -551,10 +637,23 @@ func (r *running) join(level int, batch [][]store.Row, size int, fn func() error
 	}
 	matching := src.matching()
 	conds, covered := matching, false
+	flying, asked := 0, 0
+	var ahead [inFlight]int
 	for i, rows := range batch {
+		if err := open(i); err != nil {
+			return err
+		}
+		for ; asked < opened && (asked <= i || flying < inFlight); asked++ {
+			if len(batch) > 1 {
+				n := readers[asked].prefetch()
+				ahead[asked%len(ahead)] = n
+				flying += n
+			}
+		}
+		flying -= ahead[i%len(ahead)]
 		if readers[i].covered != covered {
 			covered = readers[i].covered
-			matching = readers[i].remaining(conds, src.path)
+			matching = readers[i].remaining(conds, path)
 		}
 		matched := false
 		var reading *step
@@ -926,6 +1025,7 @@ func (r *running) groups(possible bool, out *sink) error {
 	if possible {
 		pieces, several, err := r.split()
 		if err == nil && several {
+			r.shares = len(pieces)
 			if err = r.groupsAtOnce(pieces, all); r.meter != nil {
 				r.meter.shared(len(pieces))
 			}

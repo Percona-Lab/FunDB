@@ -29,6 +29,7 @@ func inspect(n ast.Node) (params int, tables bool) {
 type collector struct {
 	columns []*ast.ColumnName
 	params  []*driver.ParamMarkerExpr
+	limits  []*driver.ParamMarkerExpr // those of LIMIT and OFFSET
 	tables  bool
 }
 
@@ -36,6 +37,12 @@ func (c *collector) Enter(n ast.Node) (ast.Node, bool) {
 	switch x := n.(type) {
 	case *driver.ParamMarkerExpr:
 		c.params = append(c.params, x)
+	case *ast.Limit:
+		for _, e := range []ast.ExprNode{x.Count, x.Offset} {
+			if p, ok := e.(*driver.ParamMarkerExpr); ok {
+				c.limits = append(c.limits, p)
+			}
+		}
 	case *ast.ColumnName:
 		c.columns = append(c.columns, x)
 	case *ast.TableName:
@@ -391,7 +398,9 @@ func (s *Session) createTableText(t *store.Table) string {
 		}
 		lines = append(lines, l)
 	}
-	for _, k := range t.ForeignKeys {
+	keys := slices.Clone(t.ForeignKeys)
+	slices.SortFunc(keys, func(a, b *store.ForeignKey) int { return strings.Compare(a.Name, b.Name) })
+	for _, k := range keys {
 		lines = append(lines, "  "+s.keyText(k, t.Columns, t.Schema))
 	}
 	if t.Versioning != nil && !t.Versioning.Implicit {

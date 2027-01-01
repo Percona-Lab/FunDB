@@ -1070,9 +1070,10 @@ func (s *Session) partitionRows(tables []*store.Table) *listing {
 	if s.compat == store.MySQL97 {
 		l = fixed(strings.Replace(emptyInformation["PARTITIONS"], "SUBPARTITION_ORDINAL_POSITION# ", "SUBPARTITION_ORDINAL_POSITION# SECONDARY_LOAD# ", 1), nil)
 	}
-	l.rows = func(x *execution, used []bool) (rows []store.Row, err error) {
+	l.rows = func(x *execution, used []bool) ([]store.Row, error) { return l.some(x, used, nil) }
+	l.some = func(x *execution, used []bool, wanted func(*store.Table) bool) (rows []store.Row, err error) {
 		for _, t := range tables {
-			if t.View != nil {
+			if t.View != nil || wanted != nil && !wanted(t) {
 				continue
 			}
 			var states []store.PartState

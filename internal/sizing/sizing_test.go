@@ -35,6 +35,22 @@ func TestMake(t *testing.T) {
 					}
 					before = p.FunDB
 				}
+				for _, one := range p.Processes {
+					// Otherwise fdbserver does not start.
+					limit, cache := int64(defaultLimit), int64(defaultCache)
+					for line := range strings.Lines(one.Settings()) {
+						name, value, _ := strings.Cut(strings.TrimSpace(line), " = ")
+						switch n, _ := size(value); name {
+						case "memory":
+							limit = n
+						case "cache-memory":
+							cache = n
+						}
+					}
+					if limit <= cache {
+						t.Fatalf("%d MB, %d cores: %s", total/mb, cores, one.Settings())
+					}
+				}
 				if conf := p.Conf(Paths{User: "u"}, "127.0.0.1"); strings.Count(conf, "\n[fdbserver.") != len(p.Processes) {
 					t.Fatal(conf)
 				}

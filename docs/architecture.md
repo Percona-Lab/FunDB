@@ -171,7 +171,7 @@ waits in a row is what the code tries to keep low:
 | Select through a secondary index | read version; index entries; rows, all at once |
 | Autocommit `UPDATE` by primary key | read version; row; commit |
 | `INSERT` | as above; all checks for duplicates are sent at once. One more each 1,000 ids |
-| Join by index | one more per joined table and 128 rows, not per row |
+| Join by index | one more per joined table. Later rows are asked for while earlier ones are processed |
 
 ## Keys
 
@@ -361,7 +361,8 @@ autocommit statements then retry on their own.
 
 `CREATE INDEX` does not block writes. Writers maintain the new index from the
 first step, existing rows are indexed in small transactions that shrink when
-they conflict with writers, and then the index becomes public.
+they conflict with writers, and then the index becomes public. Without rows, all of
+this is one transaction.
 
 `ALTER TABLE` changes only the definition if every stored row is valid under the
 new one: columns have ids, so adding, dropping, moving and renaming them leaves
@@ -543,6 +544,9 @@ Each session chooses with `fundb_lock_mode` how it locks:
 
 All modes can be used at the same time, but a transaction waits only for those that
 lock too: one that is `OPTIMISTIC` can make others fail.
+
+Locked are rows and, when a statement adds them, entries of unique indexes. So of two transactions that insert
+the same key, the second waits at its `INSERT` and then gets error 1062, or succeeds if the first rolls back.
 
 A transaction that has waited holds a read version from before the other's
 commit, and could no longer commit itself. It therefore moves on:
@@ -834,7 +838,7 @@ best 128 plans of each size. Conditions that follow from others
 
 For each table and each set of tables before it there are these ways to join, and the cheapest is kept:
 
-* look rows up through the primary key or an index, 128 rows at a time
+* look rows up through the primary key or an index, 128 of them on their way at any time
 * read the table once and match rows by hash
 * look up, but be ready to change to the hash join
 
@@ -847,7 +851,8 @@ An `OR` can use a key for each of its parts: `a = 1 OR b = 2` reads the entries 
 
 Plans change while they run. If a join has looked up so many rows that reading the
 whole table would have cost no more, it reads the table and goes on with a
-hash join. So a wrong estimate of this kind costs at most about twice the time. A subquery
+hash join. So a wrong estimate of this kind costs at most about twice the time. The reverse exists too: a hash join
+looks the rows up instead if only a few come to be matched. `EXPLAIN ANALYZE` tells what happened. A subquery
 that refers to the outer query changes in the same way from running per row
 to computing the result for all values at once.
 
@@ -1542,6 +1547,8 @@ tell it from `CAST(x AS BINARY)`.
 
 * The client library has one network thread per loaded copy, and it is the
   first bottleneck. `-fdb-client-threads` loads several copies.
+* Many transactions that begin at the same time [share a read version](performance.md#versions-and-commits).
+* [Performance findings](performance.md) has measurements and what was learned from them.
 * FunDB collects garbage less often than Go's default as long as its heap is small (`GOGC=400`), and approaches the default when there is
   1 GB of garbage per cycle, as with many connections (`adaptGC`).
 * The likely next step is a small C shim for the hot path, which would release

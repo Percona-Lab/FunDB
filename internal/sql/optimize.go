@@ -46,6 +46,10 @@ const (
 	lookupSpeedup = 2.0
 	smallSpeedup  = 4.0
 	costLarge     = 150_000.0
+	// worthWaiting is what reading a source at once has to cost for that not to begin before the
+	// rows to join are there. Then a few rows are looked up instead. It is some round trips, so that
+	// waiting for the rows makes little difference.
+	worthWaiting = 4 * costTrip
 
 	guessRange = 1.0 / 3
 )
@@ -1076,7 +1080,7 @@ func (e *estimator) ways(n int, bound uint64, first bool) *access {
 			}
 		}
 		if other != nil {
-			if best.lookup = other; best.hashed && !src.left {
+			if best.lookup = other; best.hashed {
 				other.whole = best
 			}
 		}

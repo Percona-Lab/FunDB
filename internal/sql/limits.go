@@ -119,7 +119,7 @@ func (s *Session) Kill(all bool) {
 	if all {
 		s.killed.Store(true)
 		s.interrupt.Load().stop(reason)
-		if s.Hangup != nil && (s.activity.Load() == nil || s.sending.Load()) {
+		if s.Hangup != nil && (s.activity.Load() == nil || s.sending.Load() || s.receiving.Load()) {
 			s.Hangup()
 		}
 	} else if s.activity.Load() != nil {

@@ -369,7 +369,7 @@ func (t *Table) decodeColumns(row Row, b []byte, wanted []bool) (Row, error) {
 			return nil, errCorruptRow
 		}
 		if b[0]&isApart != 0 {
-			pos, known := t.byID[int(id)]
+			pos, known := t.byID.at(id)
 			_, _, text, _, ok := firstColumn(append([]byte{0}, b[:min(len(b), 4+2*binary.MaxVarintLen64)]...))
 			if !ok || known && (wanted == nil || wanted[pos]) {
 				return nil, errCorruptRow
@@ -391,7 +391,7 @@ func (t *Table) decodeColumns(row Row, b []byte, wanted []bool) (Row, error) {
 			if !ok || !whole || size > math.MaxInt32 {
 				return nil, errCorruptRow
 			}
-			pos, known := t.byID[int(id)]
+			pos, known := t.byID.at(id)
 			if !known || wanted != nil && !wanted[pos] {
 				continue
 			}
@@ -501,7 +501,7 @@ func (t *Table) decodeColumns(row Row, b []byte, wanted []bool) (Row, error) {
 		default:
 			return nil, errCorruptRow
 		}
-		if pos, ok := t.byID[int(id)]; ok && (wanted == nil || wanted[pos]) {
+		if pos, ok := t.byID.at(id); ok && (wanted == nil || wanted[pos]) {
 			if t.partial[pos] {
 				v = t.Columns[pos].restore(tag, v)
 			}
@@ -685,6 +685,19 @@ func (t *Table) decodeIndexEntry(ix *Index, kv fdb.KeyValue, columns bool) (fdb.
 func (t *Table) KeyRow(k fdb.Key) (Row, error) {
 	row := make(Row, len(t.Columns))
 	return row, t.decodeKey(row, k[len(t.rowPrefix):], t.PrimaryKey, nil)
+}
+
+// uniqueEntry returns the key of row's entry in ix if no other row can have the same, or nil.
+func (t *Table) uniqueEntry(ix *Index, row Row) fdb.Key {
+	if !ix.Unique || t.noOverlaps(ix) {
+		return nil
+	}
+	for _, c := range ix.Columns {
+		if row[c].IsNull() {
+			return nil
+		}
+	}
+	return packIndex(ix.prefix, row, ix.Columns, ix)
 }
 
 // indexEntry returns the key and value of row's entry in ix. unique is true

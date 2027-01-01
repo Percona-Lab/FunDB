@@ -306,14 +306,14 @@ func (d *divided) build(t *Table) error {
 // lay gives columns the numbers that they have in the values of a part.
 func (t *Table) lay(as *Layout) {
 	t.Columns = slices.Clone(t.Columns)
-	t.byID, t.initial = make(map[int]int, len(t.Columns)), nil
+	t.byID, t.initial = nil, nil
 	for i, c := range t.Columns {
 		if id, other := as.Columns[c.ID]; other {
 			own := *c
 			own.ID, own.Initial = id, as.Initial[c.ID]
 			t.Columns[i], c = &own, &own
 		}
-		t.byID[c.ID] = i
+		t.byID.put(c.ID, i)
 		if c.Initial != nil {
 			if t.initial == nil {
 				t.initial = make(Row, len(t.Columns))

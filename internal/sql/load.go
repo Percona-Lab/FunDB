@@ -305,6 +305,7 @@ func (f *localFile) Close() error {
 		p, err := f.s.conn.ReadPacket()
 		f.end = err != nil || len(p) == 0
 	}
+	f.s.receiving.Store(false)
 	return nil
 }
 
@@ -346,6 +347,7 @@ func (s *Session) openLoad(x *ast.LoadDataStmt) (io.ReadCloser, error) {
 		if err := s.conn.WritePacket(append([]byte{0, 0, 0, 0, mysql.LocalInFile_HEADER}, x.Path...)); err != nil {
 			return nil, err
 		}
+		s.receiving.Store(true)
 		return &localFile{s: s}, s.conn.Flush()
 	}
 	name, err := s.serverFile(x.Path)
@@ -440,7 +442,7 @@ func (s *Session) loadWidth(st *statement) (int, error) {
 		return 0, toMySQL(err)
 	}
 	pl := p.(*insertPlan)
-	return len(pl.load.targets), s.mayChange(pl)
+	return len(pl.load.targets), s.mayChange(pl, false)
 }
 
 type loadChunk struct {

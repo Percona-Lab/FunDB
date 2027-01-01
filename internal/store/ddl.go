@@ -850,11 +850,14 @@ func (d *DB) alter(schema, name string, id int64, fn func(*Txn, *Table) error) e
 // CreateIndex adds an index while the table stays readable and writable:
 // writers maintain the index from the first step on, then existing rows are
 // indexed in small transactions, and finally the index becomes public. build
-// returns the index for the table's current definition.
+// returns the index for the table's current definition. Without rows all of that is one
+// step: who writes one at the same time does not commit, or makes this begin again.
 func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error)) error {
 	var ix Index
 	var tableID int64
-	err := d.quiet().alter(schema, name, 0, func(t *Txn, def *Table) (err error) {
+	public := false
+	err := d.alter(schema, name, 0, func(t *Txn, def *Table) (err error) {
+		public = false
 		if ix, err = build(def); err != nil {
 			return err
 		}
@@ -870,17 +873,29 @@ func (d *DB) CreateIndex(schema, name string, build func(*Table) (Index, error))
 			ix.Past = def.NextIndexID
 			def.NextIndexID++
 		}
-		added := ix
+		if !ix.built() && def.Versioning == nil && def.Rewrite == nil && !d.IsBranch() {
+			if public, err = t.empty(t.catalog.Table(schema, name)); err != nil {
+				return err
+			}
+		}
+		if public {
+			ix.State = IndexPublic
+		}
+		old, added := def.Bound(schema, name), ix
 		if ix.built() {
 			def.FullText = append(def.FullText, &added)
 		} else {
 			def.Indexes = append(def.Indexes, &added)
 		}
 		def.SortIndexes()
-		t.set(d.ks.indexBeat(def.ID, ix.ID), newBeat(nil))
+		if public {
+			t.define(Definition{Kind: TableAltered, Schema: schema, Name: name, Old: old, New: def.Bound(schema, name)})
+		} else { // replicas hear of it when it is complete
+			t.set(d.ks.indexBeat(def.ID, ix.ID), newBeat(nil))
+		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || public {
 		return err
 	}
 	return d.buildIndex(schema, name, tableID, &ix, nil)

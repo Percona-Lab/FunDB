@@ -144,20 +144,21 @@ type source struct {
 	times         *timeRange   // of FOR SYSTEM_TIME
 	definition    *store.Table // of which expressions are part of, without table
 	derived       *block
-	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
-	round         *cte                                          // the recursive WITH that this reads the last round of
-	compute       func(*execution, *env) ([]store.Row, error)   // computed rows, given the enclosing block's env
-	function      string                                        // that computes the rows, for EXPLAIN
-	joined        bool                                          // derived from a join; its columns belong to different tables
-	shared        bool                                          // derived is used in several places and has to run once only
-	columns       []int                                         // of a view that is being changed: its columns in the table
-	twice         bool                                          // the view has columns twice or subqueries, which rules out INSERT
-	checks        []*expr                                       // WITH CHECK OPTION
-	number        int                                           // in its block, for a part of a join view
-	view          *store.Table                                  // what derived comes from
-	guards        []*guard                                      // of the table, preceded by those of the views that it is part of
-	joinView      *store.Table                                  // the join view that is being changed and that the table is a part of
-	parts         []member                                      // of a UNION or the like, for EXPLAIN
+	virtual       func(*execution, []bool) ([]store.Row, error)                          // computed rows; only the columns marked are needed
+	some          func(*execution, []bool, func(*store.Table) bool) ([]store.Row, error) // see listing
+	round         *cte                                                                   // the recursive WITH that this reads the last round of
+	compute       func(*execution, *env) ([]store.Row, error)                            // computed rows, given the enclosing block's env
+	function      string                                                                 // that computes the rows, for EXPLAIN
+	joined        bool                                                                   // derived from a join; its columns belong to different tables
+	shared        bool                                                                   // derived is used in several places and has to run once only
+	columns       []int                                                                  // of a view that is being changed: its columns in the table
+	twice         bool                                                                   // the view has columns twice or subqueries, which rules out INSERT
+	checks        []*expr                                                                // WITH CHECK OPTION
+	number        int                                                                    // in its block, for a part of a join view
+	view          *store.Table                                                           // what derived comes from
+	guards        []*guard                                                               // of the table, preceded by those of the views that it is part of
+	joinView      *store.Table                                                           // the join view that is being changed and that the table is a part of
+	parts         []member                                                               // of a UNION or the like, for EXPLAIN
 	// isLateral tells that derived reads the sources in lateral, which are
 	// before it in FROM.
 	isLateral bool
@@ -189,6 +190,10 @@ type source struct {
 	// row before the source.
 	whole       *path
 	each, setup float64
+	before      float64 // rows that come from the sources before, as the planner expects
+	// lookup is the other way if path reads all at once, for when fewer rows come than
+	// expected.
+	lookup      *path
 	expected    float64 // rows after joining the source, for EXPLAIN
 	perLoop     float64 // rows read each time
 	cost, total float64 // of reading the source each time, and of the join up to it
@@ -766,6 +771,9 @@ func (p *planner) buildBlock(x *ast.SelectStmt, outer *scope, unnest unnesting) 
 			return nil, nil, err
 		}
 		conds, fixed = c, fixed || f
+		if b.guard && x.LockInfo.LockType != ast.SelectLockForShareSkipLocked && b.stores(x.LockInfo.Tables) {
+			p.exclusive = true
+		}
 	}
 	if x.Where != nil {
 		s.clause = "where clause"
@@ -1055,6 +1063,9 @@ func (b *block) join(conds []*cond, fixed bool) {
 			if src.whole != nil {
 				src.whole.finish(src, i, b.locking)
 			}
+			if src.lookup != nil {
+				src.lookup.finish(src, i, b.locking)
+			}
 		}
 	}
 	if first.table == nil {
@@ -1093,6 +1104,9 @@ func (b *block) follow(e *estimator, p *partial) {
 		if src.table != nil {
 			src.path = a.path
 		}
+		if at.before != nil {
+			src.before = at.before.rows
+		}
 		if src.once = at.before != nil && a.once; !src.once || at.before == nil {
 			if at.before == nil || a.whole == nil {
 				continue
@@ -1101,6 +1115,9 @@ func (b *block) follow(e *estimator, p *partial) {
 			if e.spread() && src.setup > ParallelCost {
 				src.each /= lookupSpeedup
 			}
+		}
+		if l := a.lookup; src.once && a.hashed && l != nil && a.setup > worthWaiting && !e.locking {
+			src.lookup, src.each, src.setup = l.path, l.each, a.setup
 		}
 		list := e.conds
 		if src.left {
@@ -1256,4 +1273,18 @@ func withoutLastComment(text string) string {
 		end = l.at
 	}
 	return text[:end]
+}
+
+// stores reports whether b reads stored tables in FROM, itself or through views.
+// If of is not empty, only the tables that it names count.
+func (b *block) stores(of []*ast.TableName) bool {
+	return slices.ContainsFunc(b.sources, func(src *source) bool {
+		if src.joined {
+			return src.derived.stores(of)
+		}
+		if len(of) > 0 && !slices.ContainsFunc(of, func(n *ast.TableName) bool { return strings.EqualFold(n.Name.O, src.alias) }) {
+			return false
+		}
+		return src.table != nil && !src.table.Temporary || src.view != nil && src.derived.stores(nil)
+	})
 }

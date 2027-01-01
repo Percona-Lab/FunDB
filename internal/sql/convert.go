@@ -51,7 +51,17 @@ func fromArg(a any) (store.Value, error) {
 			if d, ok := store.ParseDecimal(string(x.Bytes)); ok {
 				return d, nil
 			}
-		case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP, mysql.MYSQL_TYPE_DATE:
+		case mysql.MYSQL_TYPE_DATE:
+			if len(x.Bytes) == 0 {
+				return store.Value{K: store.Date}, nil
+			}
+			if t, ok := binaryTime(x.Bytes); ok && len(x.Bytes) == 4 {
+				v := store.DatetimeValue(t, 0)
+				v.K = store.Date
+				return v, nil
+			}
+			return store.Value{}, mysql.NewError(1835, "Malformed communication packet.")
+		case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP:
 			if len(x.Bytes) == 0 {
 				return store.Value{K: store.Datetime}, nil
 			}

@@ -167,17 +167,40 @@ const (
 	keyValueSize = 2 * keySize
 )
 
-// text copies a key or value whose address and length are at p, which need not be
-// a multiple of 8.
-func text(p unsafe.Pointer) []byte {
+// inC returns a key or value of the C library whose address and length are at p, which need not
+// be a multiple of 8.
+func inC(p unsafe.Pointer) []byte {
 	var at struct {
 		first  *byte
 		length int32
 	}
 	copy((*[keySize]byte)(unsafe.Pointer(&at))[:], (*[keySize]byte)(p)[:])
-	b := make([]byte, at.length)
-	copy(b, unsafe.Slice(at.first, len(b)))
+	return unsafe.Slice(at.first, int(at.length))
+}
+
+// text copies one.
+func text(p unsafe.Pointer) []byte {
+	from := inC(p)
+	b := make([]byte, len(from))
+	copy(b, from)
 	return b
+}
+
+// together is up to which size a value has its memory together with its key. So it takes one
+// piece less, but whoever keeps one of them keeps both.
+const together = 512
+
+// pair copies a key and its value.
+func pair(p unsafe.Pointer) KeyValue {
+	key, value := inC(p), inC(unsafe.Add(p, keySize))
+	if len(value) > together {
+		return KeyValue{Key: text(p), Value: text(unsafe.Add(p, keySize))}
+	}
+	n := len(key)
+	b := make([]byte, n+len(value))
+	copy(b, key)
+	copy(b[n:], value)
+	return KeyValue{Key: b[:n:n], Value: b[n:]}
 }
 
 func takeKeys(f *C.FDBFuture) ([]Key, error) {
@@ -212,8 +235,13 @@ func takePart(f *C.FDBFuture) (part, error) {
 	out := part{kvs: make([]KeyValue, n), more: more != 0}
 	for i := range out.kvs {
 		at := unsafe.Add(unsafe.Pointer(first), i*keyValueSize)
-		out.kvs[i] = KeyValue{Key: text(at), Value: text(unsafe.Add(at, keySize))}
+		out.kvs[i] = pair(at)
 		out.size += len(out.kvs[i].Key) + len(out.kvs[i].Value)
 	}
 	return out, nil
+}
+
+// Known returns a result that is there already.
+func Known(value []byte) FutureByteSlice {
+	return &future[[]byte]{compute: func() ([]byte, error) { return value, nil }}
 }

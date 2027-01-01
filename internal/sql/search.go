@@ -229,11 +229,11 @@ func (b *block) pathOf(c *cond, conds []*cond) *path {
 // readSearch decides how to read the rows that a search has found, which is known by now,
 // and what that costs. With anyOrder it need not be that of their relevance. With sieve
 // there are so many that it is faster to read the whole table and pick them out.
-func (r *running) readSearch(src *source, found *store.TextResult) (cost float64, anyOrder, sieve bool) {
+func (r *running) readSearch(src *source, p *path, found *store.TextResult) (cost float64, anyOrder, sieve bool) {
 	rows := float64(found.Len())
 	stats := r.planner.statistics(src.table)
-	if src.path.keyOnly || stats == nil {
-		if cost = rows * costEntry; !src.path.keyOnly {
+	if p.keyOnly || stats == nil {
+		if cost = rows * costEntry; !p.keyOnly {
 			cost = rows * costPoint
 		}
 		return cost, r.grouped || !r.sorted, false
@@ -252,17 +252,17 @@ func (r *running) readSearch(src *source, found *store.TextResult) (cost float64
 }
 
 // openSearch reads the rows that a search has found, or those of a piece.
-func (src *source) openSearch(by *running, found *store.TextResult, p *piece, partial bool) *reader {
-	_, anyOrder, sieve := by.readSearch(src, found)
-	r := src.reader(by, src.path, nil, nil, partial, false)
+func (src *source) openSearch(by *running, p *path, found *store.TextResult, of *piece, partial bool) *reader {
+	_, anyOrder, sieve := by.readSearch(src, p, found)
+	r := src.reader(by, p, nil, nil, partial, false)
 	r.found, r.end, r.covered, r.anyOrder = found, found.Len(), true, anyOrder
-	if p != nil {
-		r.at, r.end = p.from, p.to
+	if of != nil {
+		r.at, r.end = of.from, of.to
 	}
 	if sieve {
 		r.sieve, r.index, r.at = true, nil, r.end
-		if r.ranges = found.Range(src.table); p != nil {
-			r.ranges = p.ranges
+		if r.ranges = found.Range(src.table); of != nil {
+			r.ranges = of.ranges
 		}
 	}
 	r.start()

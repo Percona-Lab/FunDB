@@ -509,6 +509,7 @@ type reader struct {
 	points  [][]store.Value
 	running []*store.Rows
 	window  int
+	ahead   bool              // the rows after running[0] are on their way
 	rows    []store.Row       // rows already in memory, returned instead
 	found   *store.TextResult // where to go on in the result of a search
 	at, end int
@@ -623,6 +624,28 @@ func (r *reader) start() {
 	}
 }
 
+// inFlight is how many rows are asked for at the same time.
+const inFlight = 128
+
+// prefetch has the rows that follow on their way, so that not every one takes a round trip of its
+// own. It returns how many there are.
+func (r *reader) prefetch() (n int) {
+	for _, one := range r.several {
+		if n += one.prefetch(); n >= inFlight {
+			return n
+		}
+	}
+	if r.index == nil || r.opts.KeysOnly {
+		return n
+	}
+	for _, o := range r.running {
+		if n += o.Prefetch(); n >= inFlight {
+			break
+		}
+	}
+	return n
+}
+
 // foundKey returns the key of the next row that a search has found.
 func (r *reader) foundKey() fdb.Key {
 	if r.at++; r.anyOrder {
@@ -654,6 +677,10 @@ func (r *reader) next() (store.Row, error) {
 		if len(r.running) == 0 {
 			return nil, nil
 		}
+		if !r.ahead && len(r.running) > 1 {
+			r.prefetch()
+		}
+		r.ahead = true
 		if n := r.running[0].Ahead(); n > 0 { // others may need theirs too
 			for _, o := range r.running[1:] {
 				if n += o.Ahead(); n >= store.ReadApart {
@@ -667,7 +694,7 @@ func (r *reader) next() (store.Row, error) {
 			}
 			return row, err
 		}
-		r.running = r.running[1:]
+		r.running, r.ahead = r.running[1:], false
 	}
 }
 
@@ -760,7 +787,7 @@ func (src *source) openAlong(p *path, e *env, by *running, partial, ordered, rev
 		if err != nil || found == nil {
 			return &reader{}, true, err
 		}
-		return src.openSearch(by, found, nil, partial), true, nil
+		return src.openSearch(by, p, found, nil, partial), true, nil
 	}
 	if p.area != nil {
 		l, err := e.look(p, src.table, by.locking)

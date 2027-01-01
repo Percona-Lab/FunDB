@@ -22,6 +22,7 @@ import (
 
 // execution is the state of one run of a statement.
 type execution struct {
+	id      uint64 // see keep
 	session *Session
 	tx      *store.Txn
 	args    []store.Value
@@ -173,6 +174,7 @@ type planner struct {
 	names     *spScope       // of a stored program
 	uses      []*store.Table // all that were resolved
 	calls     bool           // stored functions are called
+	exclusive bool           // FOR UPDATE is used on stored tables
 	args      []store.Value  // the parameters' values, for estimates
 	blind     bool           // do without statistics
 	stats     map[*store.Table]*store.Statistics
@@ -467,7 +469,60 @@ func (s *scope) compile(n ast.ExprNode) (*expr, error) {
 	if err == nil && e.node == nil {
 		e.node = n
 	}
+	if err == nil {
+		e.keep(n)
+	}
 	return e, err
+}
+
+// kept is the value of a constant in one execution of a statement.
+type kept struct {
+	execution uint64
+	v         store.Value
+}
+
+var executions atomic.Uint64
+
+// keep has a time that is the same for the whole statement, like now() - INTERVAL 7 DAY, computed only
+// once and not for every row, nor for each row of the sample that the planner tries it on.
+func (e *expr) keep(n ast.ExprNode) {
+	if _, calls := n.(*ast.FuncCallExpr); !calls || e.deps != 0 || e.late || e.param || e.known != nil || !e.isTime() || !isUnchanging(n) {
+		return
+	}
+	var last atomic.Pointer[kept]
+	eval := e.eval
+	e.eval = func(v *env) (store.Value, error) {
+		if v == nil || v.execution == nil || v.execution.id == 0 {
+			return eval(v)
+		}
+		if k := last.Load(); k != nil && k.execution == v.execution.id {
+			return k.v, nil
+		}
+		value, err := eval(v)
+		if err == nil {
+			last.Store(&kept{v.execution.id, value})
+		}
+		return value, err
+	}
+}
+
+// isUnchanging tells whether n has the same value as long as a statement runs.
+func isUnchanging(n ast.Node) bool {
+	v := &unchangingVisitor{harmlessVisitor{ok: true}}
+	n.Accept(v)
+	return v.ok
+}
+
+type unchangingVisitor struct{ harmlessVisitor }
+
+func (v *unchangingVisitor) Enter(n ast.Node) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.ColumnNameExpr: // or a variable of a stored program
+		v.ok = false
+	case *ast.FuncCallExpr:
+		v.ok = v.ok && x.FnName.L != "sysdate"
+	}
+	return v.harmlessVisitor.Enter(n)
 }
 
 func (s *scope) compileOne(n ast.ExprNode) (*expr, error) {

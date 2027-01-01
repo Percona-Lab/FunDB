@@ -782,7 +782,7 @@ func (p *planner) defaultOf(t *store.Table, col int) (*expr, error) {
 		return constant(*c.Default), nil
 	case noGeometry(c):
 		return nil, cannotGetGeometry()
-	case c.NotNull && p.session.modes.strict:
+	case c.NotNull && p.session.modes.strict && (c.Type != store.EnumType || p.session.maria()):
 		return nil, noDefault(c)
 	case c.NotNull:
 		return constant(implicitDefault(c)), nil
@@ -907,6 +907,10 @@ func (n *insertion) add(vals []store.Value, given func(i int) bool) error {
 			if row[i], err = assignIn(n.x, c, e.coerce(v), number, n.adjust); err != nil {
 				return err
 			}
+		}
+		// The first member is the default of an ENUM column that cannot be NULL.
+		if c.Type == store.EnumType && c.NotNull && !set[i] && row[i].IsNull() && !n.defers {
+			row[i] = implicitDefault(c)
 		}
 		if row[i].IsNull() && c.NotNull && i != n.auto && i != n.hidden && c.Generated == "" && c.RowTime == "" && !n.defers { // neither a value nor a default
 			if n.load != nil && !noGeometry(c) { // MySQL does not mind here
@@ -1183,6 +1187,13 @@ func (p *insertPlan) each(x *execution, ids *autoIDs, n *insertion, w *changer) 
 			} else if n.auto >= 0 && (row[n.auto].K == store.Uint || row[n.auto].Int() > 0) {
 				if err := x.session.db.NoteID(p.table, row[n.auto].N); err != nil {
 					return err
+				}
+			}
+			if !x.session.maria() { // what giveDefaults did not do because of the trigger
+				for c, col := range p.table.Columns {
+					if col.Type == store.EnumType && col.NotNull && row[c].IsNull() && !n.given[i][c] {
+						row[c] = implicitDefault(col)
+					}
 				}
 			}
 			if err := checkNulls(p.table, row, n.given[i]); err != nil {

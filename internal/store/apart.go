@@ -38,7 +38,7 @@ const (
 // keptApart tells whether a value of size bytes goes into the parts of a row.
 func (t *Table) keptApart(id uint64, size int, long, crowded bool) bool {
 	how := ""
-	if pos, known := t.byID[int(id)]; known {
+	if pos, known := t.byID.at(id); known {
 		how = t.Columns[pos].Storage
 	}
 	switch {
@@ -225,7 +225,7 @@ func (t *Table) wants(id uint64, wanted []bool) bool {
 	if wanted == nil {
 		return true
 	}
-	pos, known := t.byID[int(id)]
+	pos, known := t.byID.at(id)
 	return known && wanted[pos]
 }
 
@@ -475,6 +475,14 @@ func (w *wholeRows) gather() error {
 	}
 	w.most = min(w.most*2, readAhead)
 	return w.table.completeAll(w.view, w.ready, w.wanted)
+}
+
+// Requests returns how many requests the range has taken.
+func (w *wholeRows) Requests() int {
+	if it, ok := w.it.(interface{ Requests() int }); ok {
+		return it.Requests()
+	}
+	return 1
 }
 
 // Get returns the present row. After an error there are no more.

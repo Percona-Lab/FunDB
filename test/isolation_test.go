@@ -292,8 +292,7 @@ func serverAt(t *testing.T, variable, schema string) *sql.DB {
 // although the transactions are as isolated.
 var differently = map[string][]string{
 	// Nothing tells about new rows before the commit.
-	"insert a duplicate of a new row": {"[{10 true}]", "1 rows", "0 rows", "1 rows", deadlock, "0 rows"},
-	"new row in the range":            {"[{10 true}]", "1 rows", "0 rows", "1 rows", deadlock, "any"},
+	"new row in the range": {"[{10 true}]", "1 rows", "0 rows", "1 rows", deadlock, "any"},
 	// The row that had the value counts as read.
 	"by an index, the old value": {"[{10 true}]", "1 rows", "0 rows", "Error 1020 (HY000): Record has changed since last read in table 't'; try restarting transaction", "0 rows", "any"},
 	// They can have run one after another.

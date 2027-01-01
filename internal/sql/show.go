@@ -26,6 +26,9 @@ const (
 type listing struct {
 	cols []sourceColumn
 	rows func(x *execution, used []bool) ([]store.Row, error)
+	// some returns at least the rows of the tables that wanted is true for, if the others take time to
+	// compute, else nil.
+	some func(x *execution, used []bool, wanted func(*store.Table) bool) ([]store.Row, error)
 	like int // the column that LIKE is about
 }
 
@@ -727,8 +730,13 @@ func tableStatus(tables []*store.Table) *listing {
 	for _, i := range []int{11, 12, 13} {
 		l.cols[i].typ = typ{kind: store.Datetime}
 	}
-	l.rows = func(x *execution, used []bool) (rows []store.Row, err error) {
+	l.rows = func(x *execution, used []bool) ([]store.Row, error) { return l.some(x, used, nil) }
+	l.some = func(x *execution, used []bool, wanted func(*store.Table) bool) (rows []store.Row, err error) {
 		for _, t := range tables {
+			if wanted != nil && !wanted(t) {
+				rows = append(rows, nil)
+				continue
+			}
 			if t.View != nil {
 				rows = append(rows, listed(t.Name, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, store.DatetimeValue(t.Created, 0), nil, nil, nil, nil, nil, "VIEW"))
 				continue
@@ -832,9 +840,14 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 			"DATA_FREE AUTO_INCREMENT CREATE_TIME UPDATE_TIME CHECK_TIME TABLE_COLLATION CHECKSUM CREATE_OPTIONS TABLE_COMMENT") {
 			l.cols[4+i].name = name
 		}
-		l.rows = func(x *execution, used []bool) ([]store.Row, error) {
-			rows, err := status.rows(x, used[3:])
-			for i := range rows {
+		l.rows = func(x *execution, used []bool) ([]store.Row, error) { return l.some(x, used, nil) }
+		l.some = func(x *execution, used []bool, wanted func(*store.Table) bool) ([]store.Row, error) {
+			all, err := status.some(x, used[3:], wanted)
+			var rows []store.Row
+			for i := range all {
+				if all[i] == nil {
+					continue
+				}
 				kind := "BASE TABLE"
 				if tables[i].Versioning != nil {
 					kind = "SYSTEM VERSIONED"
@@ -843,7 +856,7 @@ func (s *scope) informationSchema(name string) (*listing, error) {
 				} else if tables[i].Sequence != nil {
 					kind = "SEQUENCE"
 				}
-				rows[i] = append(listed(catalog, tables[i].Schema, tables[i].Name, kind), rows[i][1:]...)
+				rows = append(rows, append(listed(catalog, tables[i].Schema, tables[i].Name, kind), all[i][1:]...))
 			}
 			for _, v := range s.session.systemViews() {
 				if s.session.maria() {
