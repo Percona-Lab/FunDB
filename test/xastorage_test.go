@@ -28,8 +28,11 @@ func TestXAHuge(t *testing.T) {
 			stop, end := swap(t, two), watch(t, one, two)
 			defer end()
 			defer stop()
-			crashed := &atomic.Bool{}
-			d.StopLarge(func(at string) bool { return at == stage && crashed.CompareAndSwap(false, true) })
+			crashed := func() bool { return false }
+			if stage != "" {
+				d.needed(t)
+				crashed = d.fail(t, "large."+stage, 0)
+			}
 			s := session(t, one)
 			prepareIt := func() error {
 				for _, q := range []string{"XA START 'h'", all, "XA END 'h'", "XA PREPARE 'h'"} {
@@ -40,7 +43,7 @@ func TestXAHuge(t *testing.T) {
 				return nil
 			}
 			err := prepareIt()
-			if crashed.Load() != (stage != "") || (err != nil) != (stage != "") {
+			if crashed() != (stage != "") || (err != nil) != (stage != "") {
 				t.Fatal(stage, err)
 			}
 			if stage != "" {

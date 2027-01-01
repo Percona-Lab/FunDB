@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,10 +160,38 @@ func texts(r *rand.Rand, longest int) string {
 	return b.String()
 }
 
+// packed is how much the two servers have compressed: bytes from and to, and values
+// that were decompressed.
+type packed struct{ from, to, unpacked float64 }
+
+func packing(t *testing.T) (p packed) {
+	t.Helper()
+	for _, url := range metricsAt {
+		for _, line := range strings.Split(page(t, url), "\n") {
+			name, text, _ := strings.Cut(line, " ")
+			v, _ := strconv.ParseFloat(text, 64)
+			switch name {
+			case "fundb_column_compression_input_bytes_total":
+				p.from += v
+			case "fundb_column_compression_output_bytes_total":
+				p.to += v
+			case "fundb_column_decompressions_total":
+				p.unpacked += v
+			}
+		}
+	}
+	return p
+}
+
+// compressions is the number of values that a server has compressed.
+func compressions(t *testing.T, c querier) string {
+	t.Helper()
+	return rows(t, c, "SHOW GLOBAL STATUS LIKE 'Fundb_column_compressions'")[0]
+}
+
 // TestCompressedValues does the same with a table that has compressed columns and one that
 // has not, through two servers, and compares.
 func TestCompressedValues(t *testing.T) {
-	inside(t)
 	servers := both(t)
 	c := servers[0]
 	name := dictionary(t, c, "d", `{"id":"customer","status":"active"}`)
@@ -174,7 +203,7 @@ func TestCompressedValues(t *testing.T) {
 	}
 	exec(t, c, "CREATE TABLE plain ("+plain+")")
 	exec(t, c, "CREATE TABLE packed ("+packed+")")
-	before := store.PackingCounts()
+	before := packing(t)
 	r := rand.New(rand.NewPCG(11, 12))
 	value := func(longest int) any {
 		if r.IntN(10) == 0 {
@@ -224,7 +253,7 @@ func TestCompressedValues(t *testing.T) {
 		}
 	}
 	compare("changed")
-	if n := store.PackingCounts(); n.PackedTo-before.PackedTo >= (n.PackedFrom-before.PackedFrom)*2/3 || n.Unpacked == before.Unpacked {
+	if n := packing(t); n.to-before.to >= (n.from-before.from)*2/3 || n.unpacked == before.unpacked {
 		t.Errorf("before %+v, after %+v", before, n)
 	}
 
@@ -242,7 +271,6 @@ func TestCompressedValues(t *testing.T) {
 
 // TestCompressOnline compresses a table while clients write to it.
 func TestCompressOnline(t *testing.T) {
-	inside(t)
 	servers := both(t)
 	name := dictionary(t, servers[0], "d", strings.Repeat("x", 100))
 	exec(t, servers[0], "CREATE TABLE b (id INT PRIMARY KEY, u INT NOT NULL, n INT, pad VARCHAR(1000))")
@@ -276,13 +304,13 @@ func TestCompressOnline(t *testing.T) {
 	}
 	for i, how := range []string{" COLUMN_FORMAT COMPRESSED WITH COMPRESSION_DICTIONARY " + name + " USING ZSTD", " COLUMN_FORMAT COMPRESSED USING LZ4", ""} {
 		done := make(chan error, 1)
-		before := store.PackingCounts().Packed
+		before := compressions(t, servers[0])
 		go func() {
 			_, err := servers[i%2].Exec("ALTER TABLE b MODIFY pad VARCHAR(1000)" + how)
 			done <- err
 		}()
 		if i == 0 {
-			for store.PackingCounts().Packed == before && len(done) == 0 { // until it has begun
+			for compressions(t, servers[0]) == before && len(done) == 0 { // until it has begun
 				time.Sleep(time.Millisecond)
 			}
 			fails(t, servers[1], 7007, "DROP COMPRESSION_DICTIONARY "+name)
@@ -302,7 +330,6 @@ func TestCompressOnline(t *testing.T) {
 
 // TestCompressedBranch reads what was compressed with a dictionary that the original has no longer.
 func TestCompressedBranch(t *testing.T) {
-	inside(t)
 	ops, system, _ := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
@@ -331,7 +358,6 @@ func TestCompressedBranch(t *testing.T) {
 
 // TestCompressedInMariaDB is what its mode has.
 func TestCompressedInMariaDB(t *testing.T) {
-	inside(t)
 	addr, d := inMode(t, store.MariaDB)
 	c := openAt(t, addr, d, true)
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a TEXT COMPRESSED, b VARCHAR(100) COMPRESSED CHARACTER SET utf8mb4 NOT NULL DEFAULT 'x', c TEXT COMPRESSED=zlib, z BLOB COMPRESSED=zstd)")
@@ -352,13 +378,14 @@ func TestCompressedInMariaDB(t *testing.T) {
 	}
 	s := session(t, c)
 	exec(t, s, "SET column_compression_threshold = 2000")
-	before := store.PackingCounts().Packed
+	before := compressions(t, s)
+	count, _ := strconv.Atoi(strings.TrimPrefix(before, "Fundb_column_compressions|"))
 	exec(t, s, "INSERT INTO u VALUES (REPEAT('a', 1999))")
-	if n := store.PackingCounts().Packed; n != before {
+	if n := compressions(t, s); n != before {
 		t.Error("compressed below the threshold")
 	}
 	exec(t, s, "INSERT INTO u VALUES (REPEAT('a', 2000))")
-	if n := store.PackingCounts().Packed; n != before+1 {
+	if n := compressions(t, s); n != fmt.Sprintf("Fundb_column_compressions|%d", count+1) {
 		t.Error("not compressed at the threshold")
 	}
 }
@@ -535,7 +562,6 @@ func inTime(t *testing.T, do func() error) {
 // TestCompressedLarge has compressed values in transactions of any size, and reads them
 // while they are moved.
 func TestCompressedLarge(t *testing.T) {
-	inside(t)
 	d, one, two := largeServers(t)
 	exec(t, one, "CREATE TABLE p (id INT PRIMARY KEY, k INT NOT NULL, a TEXT COLUMN_FORMAT COMPRESSED USING LZ4, b VARCHAR(4000) COLUMN_FORMAT COMPRESSED USING ZSTD, KEY (k))")
 	s := session(t, one)

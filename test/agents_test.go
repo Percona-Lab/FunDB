@@ -6,13 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/Percona-Lab/FunDB/internal/agents"
 )
 
 type basic struct{ user, password string }
@@ -48,10 +45,9 @@ func call(t *testing.T, s *mcp.ClientSession, tool string, in map[string]any) (s
 
 // TestAgents works with FunDB in the way of AI agents.
 func TestAgents(t *testing.T) {
-	inside(t)
 	t.Parallel()
-	c := open(t, true)
-	statistics(t, c)
+	server := started(t, keyspace, "secret", how{mcp: true, writes: true})
+	c := beside(t, open(t, true), server)
 	schema := one(t, c, "SELECT DATABASE()")
 	exec(t, c, "CREATE TABLE t (id INT PRIMARY KEY, a INT, d DECIMAL(20,5), s TEXT, b BLOB, KEY a (a))")
 	exec(t, c, "INSERT INTO t VALUES (1,1,1.5,'x <&> é',x'00FF'),(2,2,NULL,NULL,NULL),(3,3,3,REPEAT('y',5000),NULL)")
@@ -62,26 +58,23 @@ func TestAgents(t *testing.T) {
 	defer exec(t, c, "DROP USER '"+user+"'")
 	exec(t, c, "GRANT SELECT, EXECUTE ON "+schema+".* TO '"+user+"'")
 
-	h := httptest.NewServer((&agents.HTTP{Dial: servers[0].Dial, Writes: true, Version: "test"}).Handler())
-	defer h.Close()
-	reader := httptest.NewServer((&agents.HTTP{Dial: servers[0].Dial, Version: "test"}).Handler())
-	defer reader.Close()
+	reader := started(t, keyspace, "secret", how{mcp: true})
 
 	for _, x := range [][2]string{{"root", "wrong"}, {"nobody", "secret"}, {"", ""}} {
-		if _, err := agentAt(t, h.URL+"/mcp", x[0], x[1]); err == nil {
+		if _, err := agentAt(t, server.mcp+"/mcp", x[0], x[1]); err == nil {
 			t.Error("logged in", x)
 		}
 	}
 	for path, want := range map[string]int{"/mcp": 401, "/": 404, "/mcpx": 404, "/mcp/a/b": 404} {
-		if r, err := http.Post(h.URL+path, "application/json", strings.NewReader("{}")); err != nil || r.StatusCode != want {
+		if r, err := http.Post(server.mcp+path, "application/json", strings.NewReader("{}")); err != nil || r.StatusCode != want {
 			t.Error(path, r.StatusCode, err)
 		}
 	}
-	root, err := agentAt(t, h.URL+"/mcp?database="+schema, "root", "secret")
+	root, err := agentAt(t, server.mcp+"/mcp?database="+schema, "root", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
-	limited, err := agentAt(t, reader.URL+"/mcp?database="+schema, user, "Agent-123")
+	limited, err := agentAt(t, reader.mcp+"/mcp?database="+schema, user, "Agent-123")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +155,7 @@ func TestAgents(t *testing.T) {
 	if got := one(t, c, "SELECT CONCAT(SUM(a), '') FROM t WHERE id IN (2, 3)"); got != "21" {
 		t.Error(got)
 	}
-	if _, err := agentAt(t, h.URL+"/mcp/none", "root", "secret"); err == nil || !strings.Contains(fmt.Sprint(err), "Service Unavailable") {
+	if _, err := agentAt(t, server.mcp+"/mcp/none", "root", "secret"); err == nil || !strings.Contains(fmt.Sprint(err), "Service Unavailable") {
 		t.Error(err)
 	}
 }

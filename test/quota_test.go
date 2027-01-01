@@ -4,17 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/Percona-Lab/FunDB/internal/agents"
-	"github.com/Percona-Lab/FunDB/internal/server"
 )
 
 // TestAccountLimits is about the statements for limits of accounts, and connections.
@@ -104,8 +98,7 @@ func TestAccountLimits(t *testing.T) {
 // TestAccountQuota has two users of a tenant do as much as they can. One has a quota, so
 // that the other gets the rest of what the tenant may use.
 func TestAccountQuota(t *testing.T) {
-	inside(t)
-	ops, _, _ := operators(t)
+	ops, _, servers := operators(t)
 	port := freePort(t)
 	const all, quota, settle, seconds = 600, 120, 6, 12
 	exec(t, ops[0], fmt.Sprintf("CREATE TENANT x ADMIN 'a' IDENTIFIED BY 'b' PORT %d REQUEST_UNITS %d BURST_SECONDS 1", port, all))
@@ -159,9 +152,7 @@ func TestAccountQuota(t *testing.T) {
 			t.Errorf("%s: %d units, %d statements, %d transactions for %s rows, waited %d ms", table, units, statements, written, made, waited)
 		}
 	}
-	h := httptest.NewServer((&agents.HTTP{Dial: operating.Load().Dial, Version: "test"}).Handler())
-	defer h.Close()
-	agent, err := agentAt(t, h.URL+"/mcp/x", "a", "b")
+	agent, err := agentAt(t, servers[1].mcp+"/mcp/x", "a", "b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +162,9 @@ func TestAccountQuota(t *testing.T) {
 	if got, failed := call(t, agent, "health_check", nil); failed || !strings.Contains(got, "Accounts with a quota waited") || strings.Contains(got, "not_checked") {
 		t.Error(got)
 	}
-	w := httptest.NewRecorder()
-	(&server.Metrics{Server: operating.Load()}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	b, _ := io.ReadAll(w.Body)
+	w := page(t, servers[1].metrics+"/metrics")
 	for _, line := range []string{`fundb_account_max_request_units{tenant="x",user="batch",host="%"} 120`, `fundb_account_throttled_seconds_total{tenant="x",user="batch",host="%"} `} {
-		if !strings.Contains(string(b), line) {
+		if !strings.Contains(w, line) {
 			t.Errorf("no metric %s", line)
 		}
 	}

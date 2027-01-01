@@ -256,7 +256,19 @@ impl Binder<'_> {
     pub fn stored(&mut self, e: &Ast) -> Result<Expr> {
         match bare(e) {
             Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| true)),
-            _ => self.expr(e),
+            _ => {
+                let e = self.expr(e)?;
+                let read = matches!(e.node, Node::Subquery(_));
+                // Times and the names of ENUM and SET come as texts from a query.
+                Ok(
+                    match read
+                        && (e.t.is_time() || e.t.kind == Kind::Time || e.t.compares_as_text())
+                    {
+                        true => self.build.as_text(e),
+                        false => e,
+                    },
+                )
+            }
         }
     }
 

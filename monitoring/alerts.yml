@@ -17,10 +17,27 @@ groups:
         for: 1m
         labels: {severity: critical}
         annotations: {summary: "FunDB on {{ $labels.instance }} does not reach FoundationDB"}
-      - alert: FunDBMemoryFailures
-        expr: increase(fundb_memory_failures_total[10m]) > 0
+      - alert: FunDBStatementsLackMemory
+        expr: increase(fundb_failures_total{reason="memory"}[10m]) > 0
         labels: {severity: warning}
         annotations: {summary: "Statements on {{ $labels.instance }} failed because they needed too much memory"}
+      - alert: FunDBThreadsBusy
+        expr: rate(fundb_workers_busy_seconds_total[5m]) / fundb_workers > 0.8
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "FunDB on {{ $labels.instance }} has few processors for its work. Add servers"}
+      - alert: FunDBTransactionsTooLarge
+        expr: increase(fundb_failures_total{reason="too_large"}[10m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Transactions on {{ $labels.instance }} failed because they write more than FoundationDB takes at once"}
+      - alert: FunDBTransactionsTooOld
+        expr: increase(fundb_retries_total{reason="too_old"}[10m]) > 10
+        labels: {severity: warning}
+        annotations: {summary: "Statements on {{ $labels.instance }} take longer than the 5 seconds of FoundationDB and begin again"}
+      - alert: FunDBTransactionLeftOpen
+        expr: fundb_oldest_transaction_seconds > 600
+        labels: {severity: warning}
+        annotations: {summary: "A client of {{ $labels.instance }} has left a transaction open for {{ $value | humanizeDuration }}. Its locks stop others"}
 
   - name: fundb-replica # FunDB is a replica
     rules:

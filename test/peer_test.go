@@ -4,16 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/Percona-Lab/FunDB/internal/server"
-	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 // peer connects to the database t of a server and sets its lock mode.
@@ -37,53 +33,30 @@ func peer(t *testing.T, addr, mode string, first bool) *sql.DB {
 
 // peerServers starts servers of a keyspace of their own that share row locks,
 // and returns them with a database t in which all transactions use a lock mode.
-func peerServers(t *testing.T, number int, mode string) (list []*sql.DB, stores []*store.DB) {
+func peerServers(t *testing.T, number int, mode string) (list []*sql.DB, instances []*instance) {
+	t.Helper()
 	keyspace := fmt.Sprintf("peers-%d", time.Now().UnixNano())
-	const plugin = "caching_sha2_password"
 	for i := range number {
-		if external != "" {
-			a, _ := launched(t, keyspace, "secret", "-peer-listen", fmt.Sprint("127.0.0.1:", freePort(t)))
-			list, stores = append(list, peer(t, a, mode, i == 0)), append(stores, nil)
-			continue
-		}
-		d := db.Within(keyspace)
-		if i == 0 {
-			if _, err := server.Prepare(d, "root", "secret", plugin, false); err != nil {
-				t.Fatal(err)
-			}
-		}
-		pl, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := d.Join(pl, pl.Addr().String()); err != nil {
-			t.Fatal(err)
-		}
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := server.New(d, plugin, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		go s.Serve(l)
-		t.Cleanup(func() { l.Close(); d.Peers().Leave() })
-		list, stores = append(list, peer(t, l.Addr().String(), mode, i == 0)), append(stores, d)
+		p := started(t, keyspace, "secret", how{peers: true})
+		list, instances = append(list, peer(t, p.addr, mode, i == 0)), append(instances, p.db)
 	}
-	if external != "" {
+	if !instances[0].open() {
 		time.Sleep(3 * time.Second) // until they know each other
-		return list, stores
+		return list, instances
 	}
-	for _, d := range stores {
-		for i := 0; d.Peers().Count() < number; i++ {
+	for _, d := range instances {
+		for i := 0; ; i++ {
+			known := d.get(t, "/peers", nil)
+			if known == fmt.Sprint(number) {
+				break
+			}
 			if i > 100 {
-				t.Fatalf("a server knows %d of %d", d.Peers().Count(), number)
+				t.Fatalf("a server knows %s of %d", known, number)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	return list, stores
+	return list, instances
 }
 
 // TestPessimisticAgainstMySQL runs the scenarios of row locks with each session
@@ -159,9 +132,9 @@ func TestPessimisticDeadlock(t *testing.T) {
 // TestPessimisticTransfers checks that transactions on several servers wait
 // instead of failing, and that all goes on when servers leave.
 func TestPessimisticTransfers(t *testing.T) {
-	inside(t)
+	db.needed(t)
 	t.Parallel()
-	servers, stores := peerServers(t, 3, "PESSIMISTIC")
+	servers, instances := peerServers(t, 3, "PESSIMISTIC")
 	transfers(t, servers...)
 	exec(t, servers[0], "CREATE TABLE n (id INT PRIMARY KEY, v INT)")
 	exec(t, servers[0], "INSERT INTO n VALUES (1,0),(2,0),(3,0),(4,0),(5,0)")
@@ -199,7 +172,7 @@ func TestPessimisticTransfers(t *testing.T) {
 	if bad := add(12, 40); bad > 5 {
 		t.Errorf("%d of 480 transactions failed although they can wait", bad)
 	}
-	stores[2].Peers().Leave() // while its locks are in use
+	instances[2].do(t, "/leave", nil) // while its locks are in use
 	start := time.Now()
 	bad := add(12, 40)
 	t.Logf("%d of 480 transactions failed after a server had left, %s", bad, time.Since(start))

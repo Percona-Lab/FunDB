@@ -42,6 +42,8 @@ type answer struct {
 	warnings []string
 }
 
+var atRow = regexp.MustCompile(` at row [0-9]+`)
+
 var types = flag.Bool("types", false, "compare the types of columns too")
 
 func main() {
@@ -113,6 +115,13 @@ func main() {
 				"z": "SELECT id, ts + 0, t3 + 0, dt, d + 0, k FROM z1 UNION ALL SELECT -1, ts + 0, 0, 0, g, n FROM z2",
 			}[k.name[:1]])
 			s.run("ROLLBACK")
+			if strings.Contains(q, "(SELECT") {
+				// MySQL counts from the rows of the query that it has read last.
+				a.text = atRow.ReplaceAllString(a.text, "")
+				for i, w := range a.warnings {
+					a.warnings[i] = atRow.ReplaceAllString(w, "")
+				}
+			}
 			a.columns, a.rows, a.floats = after.columns, after.rows, after.floats
 			answers[i] = a
 		}
