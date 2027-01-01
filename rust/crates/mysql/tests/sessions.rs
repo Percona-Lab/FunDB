@@ -4,6 +4,7 @@
 use fundb_engine::Error;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{Limits, Server, Session};
+use fundb_store::catalog::AccountName;
 use fundb_store::{Database, Options};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -24,6 +25,7 @@ async fn server(name: &str) -> Arc<Server> {
 
 fn serving(db: Database) -> Arc<Server> {
     let limits = Limits {
+        plugin: None,
         memory: 1 << 30,
         session_memory: 64 << 20,
         trees: 4 << 20,
@@ -285,6 +287,20 @@ async fn memory() {
     let sorted = "SELECT COUNT(*) FROM (SELECT DISTINCT CONCAT(x.v, y.id, REPEAT('x', 1000)) FROM t x, t y) q";
     c.fails(sorted, 1041).await;
     c.is("SELECT COUNT(*)>1000 FROM t", &["1"]).await;
+}
+
+/// A product of tables of which only the number of rows is needed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn products_without_columns() {
+    let server = server("products").await;
+    let mut c = client(&server);
+    c.run("USE s; CREATE TABLE p (a INT); INSERT INTO p VALUES (1), (2), (3)")
+        .await;
+    c.is("SELECT COUNT(*) FROM p x, p y", &["9"]).await;
+    c.is("SELECT COUNT(*) FROM p x, (SELECT 1) y, p z", &["9"])
+        .await;
+    c.is("SELECT 1 FROM p x JOIN p y LIMIT 2", &["1", "1"])
+        .await;
 }
 
 /// The rows come in the order of an index if a condition uses it, as nothing else orders them.
@@ -1108,4 +1124,131 @@ async fn zero_dates_and_nulls() {
         .await;
     c.is("SELECT id, a FROM z ORDER BY id", &["1|0", "2|5"])
         .await;
+}
+
+/// Accounts of their own for a test, as sessions that have logged in.
+async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
+    let mut c = client(server);
+    let name = AccountName {
+        user: user.into(),
+        host: "%".into(),
+    };
+    let catalog = server.db.catalog().await.unwrap();
+    c.0.sign_in(name, &catalog, false);
+    c
+}
+
+#[tokio::test]
+async fn privileges() {
+    let server = server("privileges").await;
+    let mut root = client(&server);
+    root.run(
+        "DROP USER IF EXISTS u, w; DROP ROLE IF EXISTS r; CREATE TABLE s.t (a INT PRIMARY KEY, b \
+         INT, c INT); INSERT INTO s.t VALUES (1, 2, 3); CREATE TABLE s.o (a INT PRIMARY KEY); \
+         CREATE USER u IDENTIFIED BY 'one', w; CREATE ROLE r",
+    )
+    .await;
+    let mut u = signed_in(&server, "u").await;
+    for (sql, code) in [
+        ("SELECT 1 FROM s.t", 1142),
+        ("SELECT * FROM s.nothing", 1142),
+        ("SELECT (SELECT MAX(a) FROM s.t)", 1142),
+        ("INSERT INTO s.t VALUES (5, 5, 5)", 1142),
+        ("UPDATE s.t SET a = 1", 1142),
+        ("DELETE FROM s.t", 1142),
+        ("DROP TABLE s.t", 1142),
+        ("USE s", 1044),
+        ("DROP DATABASE s", 1044),
+        ("CREATE USER x", 1227),
+        ("SET GLOBAL max_connections = 5", 1227),
+        ("SELECT * FROM mysql.user", 1142),
+    ] {
+        u.fails(sql, code).await;
+    }
+    u.is("SHOW DATABASES", &["information_schema"]).await;
+
+    // Columns.
+    root.run("GRANT SELECT (a, b), INSERT (a), UPDATE (b) ON s.t TO u")
+        .await;
+    u.is("SELECT a, b FROM s.t", &["1|2"]).await;
+    u.is("SELECT COUNT(*) FROM s.t", &["1"]).await;
+    for sql in [
+        "SELECT c FROM s.t",
+        "SELECT a FROM s.t WHERE c = 3",
+        "SELECT a FROM s.t ORDER BY c",
+        "SELECT MAX(c) FROM s.t",
+        "INSERT INTO s.t (a, b) VALUES (7, 7)",
+        "INSERT INTO s.t (a) VALUES (1) ON DUPLICATE KEY UPDATE c = 1",
+        "UPDATE s.t SET b = c",
+        "UPDATE s.t SET c = 1",
+    ] {
+        u.fails(sql, 1143).await;
+    }
+    u.fails("SELECT * FROM s.t", 1142).await;
+    u.run("INSERT INTO s.t (a) VALUES (7); UPDATE s.t SET b = 9 WHERE a = 7")
+        .await;
+    let sql = "SELECT column_name FROM information_schema.columns WHERE table_schema = 's'";
+    u.is(sql, &["a", "b"]).await;
+
+    // A plan that is kept is not for somebody who may not use it.
+    let same = "SELECT b FROM s.t WHERE a = 1";
+    root.is(same, &["2"]).await;
+    u.is(same, &["2"]).await;
+    let mut w = signed_in(&server, "w").await;
+    w.fails(same, 1142).await;
+    root.run("REVOKE SELECT (a, b) ON s.t FROM u").await;
+    u.fails(same, 1142).await;
+
+    // Roles.
+    root.run("GRANT SELECT ON s.* TO r; GRANT r TO w").await;
+    w.fails(same, 1142).await;
+    w.run("SET ROLE r").await;
+    w.is(same, &["2"]).await;
+    w.is("SELECT CURRENT_ROLE()", &["`r`@`%`"]).await;
+    w.is(
+        "SHOW GRANTS",
+        &[
+            "GRANT USAGE ON *.* TO `w`@`%`",
+            "GRANT SELECT ON `s`.* TO `w`@`%`",
+            "GRANT `r`@`%` TO `w`@`%`",
+        ],
+    )
+    .await;
+    w.fails("GRANT SELECT ON s.* TO u", 1044).await;
+    w.run("SET ROLE NONE").await;
+    w.fails(same, 1142).await;
+    root.run("DROP USER u").await;
+    u.fails("SELECT a FROM s.o", 1142).await;
+}
+
+#[tokio::test]
+async fn passwords() {
+    let server = server("passwords").await;
+    let mut root = client(&server);
+    root.run("DROP USER IF EXISTS u; CREATE USER u IDENTIFIED BY 'a secret'")
+        .await;
+    let shown = root.rows("SHOW CREATE USER u").await.concat();
+    assert!(
+        shown.contains("caching_sha2_password") && !shown.contains("a secret"),
+        "{shown}"
+    );
+    // What it shows makes the same account.
+    root.run("SET print_identified_with_as_hex = ON").await;
+    let text = root.rows("SHOW CREATE USER u").await.concat();
+    root.run("DROP USER u").await;
+    root.run(&text).await;
+    root.run("SET print_identified_with_as_hex = OFF").await;
+    root.is("SHOW CREATE USER u", &[&shown]).await;
+
+    let catalog = server.db.catalog().await.unwrap();
+    let name = AccountName {
+        user: "u".into(),
+        host: "%".into(),
+    };
+    let mut u = client(&server);
+    u.0.sign_in(name, &catalog, true);
+    u.fails("SELECT 1", 1820).await;
+    u.fails("ALTER USER root IDENTIFIED BY 'x'", 1820).await;
+    u.run("ALTER USER USER() IDENTIFIED BY 'another'").await;
+    u.is("SELECT 1", &["1"]).await;
 }

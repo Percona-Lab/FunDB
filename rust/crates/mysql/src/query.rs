@@ -1,7 +1,9 @@
 //! Queries after the names in them were looked up: what the binder makes and the planner reads.
 
+use crate::accounts::rights::Guard;
 use crate::expr::{Deps, Expr, SOURCES};
 use crate::types::Type;
+use fundb_store::accounts::privilege;
 use fundb_store::catalog::{Column, ColumnType, Table as Definition};
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, RowLock};
@@ -160,6 +162,8 @@ pub struct SourceColumn {
     /// The table that it comes from, if the source is a join.
     pub alias: Arc<str>,
     pub schema: Arc<str>,
+    /// It is a column that whoever runs the statement may not read.
+    pub secret: Option<Arc<Guard>>,
     /// As in `expr::Column`.
     pub local: bool,
 }
@@ -386,8 +390,15 @@ impl SourceColumn {
             hidden: false,
             alias: "".into(),
             schema: "".into(),
+            secret: None,
             local: false,
         }
+    }
+
+    /// Fails if it is secret.
+    pub fn readable(&self) -> fundb_engine::Result<()> {
+        let need = |g: &Arc<Guard>| g.need_column(privilege::SELECT, &self.name);
+        self.secret.as_ref().map_or(Ok(()), need)
     }
 }
 

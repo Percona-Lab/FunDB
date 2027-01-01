@@ -5,6 +5,7 @@
 //! statement has worked with old definitions or has met a conflict. What is not a query or a
 //! change of rows is in `commands`.
 
+use crate::accounts::rights::Access;
 use crate::answer::{Answer, Kept, Outcome, Sink};
 use crate::convert::NOTE;
 use crate::error::{error, sent, unsupported};
@@ -22,7 +23,7 @@ use fundb_store::{
     Catalog, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
     Stop, Txn, Value,
 };
-use fundb_wire::{Columns, protocol::status};
+use fundb_wire::{Columns, Plugin, protocol::status};
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -41,6 +42,8 @@ pub struct Server {
     pub account: Arc<Account>,
     /// The most that one session may use, 0 for no limit.
     pub session_memory: i64,
+    /// How new accounts log in, if the server was told.
+    plugin: Option<Plugin>,
     /// What statements took, and who is connected.
     pub stats: Arc<Stats>,
     tools: Mutex<Vec<Tools>>,
@@ -94,6 +97,8 @@ pub struct Limits {
     /// Bytes for syntax trees, and for plans.
     pub trees: usize,
     pub plans: usize,
+    /// How new accounts log in. None: as in MySQL or MariaDB, whatever the server is to be.
+    pub plugin: Option<Plugin>,
 }
 
 impl Server {
@@ -106,9 +111,18 @@ impl Server {
             statements: Statements::new(limits.trees, limits.plans),
             account,
             session_memory: limits.session_memory,
+            plugin: limits.plugin,
             tools: Mutex::default(),
             most_tools: 2 * std::thread::available_parallelism().map_or(1, |n| n.get()),
         }
+    }
+
+    /// How new accounts log in.
+    pub fn usual_plugin(&self, maria: bool) -> Plugin {
+        self.plugin.unwrap_or(match maria {
+            true => Plugin::Native,
+            false => Plugin::CachingSha2,
+        })
     }
 
     fn tools(&self) -> Borrowed<'_> {
@@ -198,6 +212,8 @@ pub struct Session {
     pub(crate) reads_only: bool,
     pub(crate) savepoints: Vec<(Box<str>, Mark)>,
     pub(crate) named: HashMap<String, Arc<Prepared>>,
+    /// The password has expired: nothing can be done before there is another one.
+    pub(crate) expired: bool,
     account: Arc<Account>,
     pub stop: Stop,
     pub slot: Arc<Slot>,
@@ -430,7 +446,8 @@ fn needs_rows(s: &Stmt) -> bool {
     matches!(s, Stmt::Select(_) | Stmt::SetOpr(_))
 }
 
-/// Runs something and returns nothing if it panics. It adds up what it waits for.
+/// Runs something and returns nothing if it panics. It adds up what it waits for. The
+/// caller pins it, as a future that is given away takes its place twice.
 async fn caught<T>(waited: &Waited, mut work: Pin<&mut impl Future<Output = T>>) -> Option<T> {
     let mut waits = None;
     poll_fn(|cx| {
@@ -480,6 +497,8 @@ impl Session {
             let mut shared = lock(&vars.shared);
             (shared.id, shared.user, shared.host) = (id, user.into(), host.into());
         }
+        vars.access = Access::everything(user, host);
+        vars.tell_access();
         let stop = Stop::default();
         let slot = Arc::new(Slot::new(id, user, host, address, stop.clone(), end));
         server.stats.enter(slot.clone());
@@ -493,6 +512,7 @@ impl Session {
             reads_only: false,
             savepoints: vec![],
             named: HashMap::new(),
+            expired: false,
             account: Account::below(&server.account, "session", server.session_memory),
             stop,
             slot,
@@ -505,7 +525,7 @@ impl Session {
     /// Starts anew, as COM_RESET_CONNECTION wants it.
     pub async fn reset(&mut self) -> Result<()> {
         self.rollback();
-        self.server.refresh().await?;
+        Box::pin(self.server.refresh()).await?;
         let (user, host) = {
             let s = lock(&self.vars.shared);
             (s.user.clone(), s.host.clone())
@@ -515,11 +535,14 @@ impl Session {
         let mut vars = Vars::new(&self.server.globals)?;
         (vars.stats, vars.cipher) = (self.vars.stats.take(), self.vars.cipher.take());
         vars.schema_collation = before;
+        std::mem::swap(&mut vars.access, &mut self.vars.access);
+        vars.access.reset();
         self.vars = vars;
         {
             let mut s = lock(&self.vars.shared);
             (s.id, s.user, s.host, s.schema) = (self.id, user, host, self.schema.clone());
         }
+        self.vars.tell_access();
         self.named.clear();
         Ok(())
     }
@@ -632,6 +655,9 @@ impl Session {
                 return Err(error(1064, text));
             }
         }
+        if let Some(c) = server.db.cached_catalog() {
+            self.vars.follow(&c);
+        }
         let describe = |vars: &Vars, schema: Option<&Arc<str>>, c: &Arc<Catalog>| {
             statement::describe(&shape, vars, schema, c)
         };
@@ -645,6 +671,7 @@ impl Session {
                     Some(Ok(c)) => c,
                     _ => {
                         let c = server.db.catalog().await.map_err(Error::from)?;
+                        self.vars.follow(&c);
                         describe(&self.vars, self.schema.as_ref(), &c)?
                     }
                 }
@@ -850,6 +877,16 @@ impl Session {
             (Duration::ZERO, b) => b,
             (a, b) => a.min(b),
         };
+        if self.expired && !self.changes_own_password(s) {
+            let text = match self.vars.modes.is_maria() {
+                true => "You must SET PASSWORD before executing this statement",
+                false => {
+                    "You must reset your password using ALTER USER statement before executing this \
+                     statement."
+                }
+            };
+            return self.failed(error(1820, text));
+        }
         let stop = self.stop.clone();
         let work = self.perform(shape, s, values, literals, answer, more, tools);
         let done = match limit {
@@ -1075,7 +1112,7 @@ impl Session {
             }
         }
         match global {
-            true => self.server.refresh().await,
+            true => Box::pin(self.server.refresh()).await,
             false => Ok(()),
         }
     }
@@ -1100,7 +1137,8 @@ impl Session {
         Ok(kept.rows.pop().unwrap_or_default())
     }
 
-    /// Plans and runs something, and answers.
+    /// Plans and runs something, and answers. What is rarely awaited is in boxes, as the
+    /// future of each statement has the size of the largest thing that it awaits.
     #[expect(clippy::too_many_arguments)]
     pub(crate) async fn run(
         &mut self,
@@ -1117,9 +1155,9 @@ impl Session {
             self.may_write()?;
         }
         if !shape.system.is_empty() {
-            self.read_variables(shape).await?;
+            Box::pin(self.read_variables(shape)).await?;
         } else if matches!(task, Task::Show(x) if x.tp == ShowStmtType::Variables) {
-            self.server.refresh().await?;
+            Box::pin(self.server.refresh()).await?;
         }
         let writes = change || shape.locks || shape.shares;
         let tables = shape.tables || matches!(task, Task::Show(_));
@@ -1153,16 +1191,17 @@ impl Session {
                 Some(r) => r.catalog().clone(),
                 None => NOTHING.clone(),
             };
+            if running.is_some() {
+                self.vars.follow(&catalog);
+            }
             let mut looked: Result<()> = Ok(());
             if let (Task::Show(x), Some(t)) = (task, txn.as_deref_mut()) {
                 let schema = self.schema.as_deref().unwrap_or_default();
                 let of = listing::auto_table(&catalog, schema, x);
                 let next = match of {
                     Some(of) => {
-                        server
-                            .db
-                            .next_number(t, of, fundb_store::Counter::Auto)
-                            .await
+                        let counter = fundb_store::Counter::Auto;
+                        Box::pin(server.db.next_number(t, of, counter)).await
                     }
                     None => Ok(0),
                 };
@@ -1200,7 +1239,7 @@ impl Session {
                 && !p.missing().is_empty()
             {
                 for t in p.missing() {
-                    server.db.statistics(t).await;
+                    Box::pin(server.db.statistics(t)).await;
                 }
                 plan_made = deep(&mut plan);
             }

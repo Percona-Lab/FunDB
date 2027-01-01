@@ -186,7 +186,7 @@ pub fn of_type<'a>(name: &'a str, t: &Type) -> Field<'a> {
             if t.truth || t.width == Some(ColumnType::Bit) {
                 f.length = t.length;
             } else if counted && t.length > 0 {
-                f.length = t.length.min(20) + (t.kind == Kind::Int) as u32;
+                f.length = t.chars();
             }
             if t.kind == Kind::Uint || t.is_year() {
                 f.flags |= flag::UNSIGNED;

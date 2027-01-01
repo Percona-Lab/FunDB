@@ -7,6 +7,7 @@ use crate::error::error;
 use crate::listing::{Cell, Listing, row, tables_of};
 use crate::variables::Vars;
 use fundb_engine::Result;
+use fundb_store::accounts::privilege;
 use fundb_store::keys::place_of;
 use fundb_store::table::{Table, Uses};
 use fundb_store::waits::Wait;
@@ -45,8 +46,15 @@ fn unless_empty(s: &str) -> Cell {
     }
 }
 
+/// What others do is only for somebody with PROCESS.
+fn may_watch(vars: &Vars) -> Result<()> {
+    let rights = vars.access.rights();
+    rights.need_global("PROCESS", privilege::PROCESS, None)
+}
+
 /// information_schema.FUNDB_STATEMENTS.
 pub fn statements(vars: &Vars, _: &Catalog) -> Result<Listing> {
+    may_watch(vars)?;
     let of = |(p, t): (Arc<Pattern>, Tally)| {
         let mut row = row![
             p.schema.as_deref(),
@@ -80,6 +88,7 @@ pub fn statements(vars: &Vars, _: &Catalog) -> Result<Listing> {
 
 /// performance_schema.events_statements_summary_by_digest. Its times are in picoseconds.
 pub fn digests(vars: &Vars, _: &Catalog) -> Result<Listing> {
+    may_watch(vars)?;
     let of = |(p, t): (Arc<Pattern>, Tally)| {
         let pico = |nanos: u64| nanos.saturating_mul(1000);
         let mut row = row![
@@ -123,6 +132,7 @@ pub fn digests(vars: &Vars, _: &Catalog) -> Result<Listing> {
 
 /// information_schema.FUNDB_LOCK_WAITS.
 pub fn lock_waits(vars: &Vars, c: &Catalog) -> Result<Listing> {
+    may_watch(vars)?;
     let stats = vars.stats()?;
     let now = Instant::now();
     let since = |t: Instant| now.saturating_duration_since(t).as_nanos() as u64;
@@ -217,12 +227,16 @@ pub fn index_uses(_: &Vars, c: &Catalog) -> Result<Listing> {
     Ok(Listing::new(&names, rows))
 }
 
-/// The connections to this server. Without `full` only the start of a statement is told.
+/// The connections to this server, or without PROCESS those of the same user. Without `full` only the start of a statement is told.
 pub fn processes(vars: &Vars, names: &str, full: bool) -> Result<Listing> {
     let stats = vars.stats()?;
     let waiting: Vec<u64> = stats.db.locks().waits().iter().map(|w| w.waiting).collect();
     let mut rows = vec![];
+    let (every, own) = (may_watch(vars).is_ok(), &vars.access.login.user);
     for s in stats.sessions() {
+        if !every && *s.user != **own {
+            continue;
+        }
         let d = s.doing();
         let (mut command, mut state, mut info) = ("Sleep", "", Cell::Null);
         if d.busy {

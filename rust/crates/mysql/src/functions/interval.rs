@@ -282,7 +282,22 @@ fn between<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> 
 /// EXTRACT(unit FROM e)
 pub fn extract(b: &mut Build, unit: Unit, e: Expr) -> Result<Expr> {
     known(unit)?;
-    let t = Type::of(Kind::Int);
+    let digits = match unit {
+        Unit::Quarter => 1,
+        Unit::Month | Unit::Week | Unit::Day | Unit::Minute | Unit::Second => 2,
+        Unit::Hour => 3,
+        Unit::Year | Unit::MinuteSecond => 4,
+        Unit::HourMinute => 5,
+        Unit::Microsecond | Unit::YearMonth => 6,
+        Unit::HourSecond => 7,
+        Unit::DayHour | Unit::SecondMicrosecond => 8,
+        Unit::DayMinute | Unit::MinuteMicrosecond => 10,
+        Unit::DaySecond => 12,
+        Unit::HourMicrosecond => 13,
+        Unit::DayMicrosecond => 19,
+        _ => 0,
+    };
+    let t = Type::of(Kind::Int).length(digits);
     Ok(match unit {
         Unit::Week => b.session(t, usual_week, vec![e], 0),
         _ => timed(b, t, extracted, vec![e, Expr::info(unit as i64)]),

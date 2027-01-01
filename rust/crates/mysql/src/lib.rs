@@ -34,6 +34,7 @@
 //!   All others are parameters, whose values a plan does not see.
 //! * Recursion over syntax trees and expressions goes through `fundb_parser::deep`.
 
+pub mod accounts;
 pub mod aggregates;
 pub mod answer;
 pub mod bind;
