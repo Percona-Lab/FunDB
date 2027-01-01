@@ -214,8 +214,8 @@ impl<'p> State<'p> {
         }
         let width = more.len() / (rows.len() / columns).max(1);
         let mut more = (0..).map(|i| &more[i * width..(i + 1) * width]);
-        let entangled = n.links.as_ref().is_some_and(|l| l.entangled);
-        for rows in rows.chunks(columns * if entangled { 1 } else { AHEAD }) {
+        let in_turn = n.links.as_ref().is_some_and(|l| l.in_turn);
+        for rows in rows.chunks(columns * if in_turn { 1 } else { AHEAD }) {
             let bad = self.lacking(run, rows).await?;
             let mut bad = bad.into_iter().peekable();
             if rows.len() > columns {
@@ -299,23 +299,30 @@ impl<'p> State<'p> {
             }
             Clash::Replace => {
                 conflicts[0].read(&n.access, &arena, &mut old)?;
-                // Others can refer to it.
-                let links = n.links.as_deref();
-                let links = links.filter(|l| !l.tables[0].children.is_empty());
-                if links.is_none() && conflicts.len() == 1 && self.is_same(&old, row) {
+                // MySQL replaces a row to which others can refer in any case.
+                let links = n.links.as_ref();
+                let referred = links.is_some_and(|l| !l.tables[0].children.is_empty());
+                if !referred && conflicts.len() == 1 && self.is_same(&old, row) {
                     run.counts.inserted += 1;
                     self.note_last(run, row);
                     return Ok(());
                 }
                 for c in &conflicts {
                     c.read(&n.access, &arena, &mut old)?;
-                    if let Some(links) = links {
-                        links.apply(run, 0, &old, None).await?;
+                    if let Some(links) = &n.links {
+                        links.give_way(run, &old, row).await?;
                     } else {
                         let (txn, batch) = run.changes()?;
                         batch.delete(txn, t, &old)?;
                     }
                     run.counts.deleted += 1;
+                }
+                // The rows that have gone can be those to which it refers.
+                if let Some(links) = n.links.as_ref().filter(|l| l.in_turn) {
+                    let bad = links.lacking(run, row, &mut Known::default()).await?;
+                    if let Some((_, why)) = bad.first() {
+                        return Err(Error::Raised(Box::new((*why).clone())));
+                    }
                 }
                 let (txn, batch) = run.changes()?;
                 batch.insert_new(txn, t, row)?;
@@ -363,7 +370,7 @@ impl<'p> State<'p> {
             new[*column as usize] = all[*r as usize];
         }
         if let Some(links) = &self.node.links {
-            if links.apply(run, 0, old, Some(&new)).await?.is_none() {
+            if links.apply(run, 0, old, Some(&new), None).await?.is_none() {
                 return Ok(());
             }
         } else {

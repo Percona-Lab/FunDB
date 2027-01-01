@@ -5,6 +5,7 @@
 //! changes, rows are changed one by one, and the changes go to the transaction before the next
 //! read. Else a whole chunk is done together.
 
+use super::change::Target;
 use crate::chunk::Chunk;
 use crate::error::{Error, Raised, Result};
 use crate::key::{Index, append};
@@ -12,7 +13,7 @@ use crate::run::{Node, Run, Step};
 use fundb_store::catalog::{Column, ColumnType};
 use fundb_store::keys::KeyRange;
 use fundb_store::table::Table;
-use fundb_store::{Access, Mark, ReadOptions, RowLock, Scan, Value};
+use fundb_store::{Access, Failure, Mark, ReadOptions, RowLock, Scan, Value};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -23,6 +24,8 @@ pub struct Links {
     pub tables: Vec<Linked>,
     /// Changes of one row can matter for what is read for another one.
     pub entangled: bool,
+    /// What a row does can decide whether the next one finds the row to which it refers.
+    pub in_turn: bool,
     /// Rows that foreign keys refuse are left as they are, with a warning.
     pub lenient: bool,
     /// The error of rows that refer to each other over more tables than may be.
@@ -86,6 +89,15 @@ enum Stop {
     /// A foreign key does not allow it.
     Refused(Raised),
     Failed(Error),
+}
+
+impl Stop {
+    fn error(self) -> Error {
+        match self {
+            Stop::Refused(why) => Error::Raised(Box::new(why)),
+            Stop::Failed(e) => e,
+        }
+    }
 }
 
 impl<E: Into<Error>> From<E> for Stop {
@@ -277,6 +289,12 @@ async fn flush(run: &mut Run<'_>) -> Result<()> {
 }
 
 impl Links {
+    /// The number of a table.
+    pub fn place(&self, t: &Arc<Table>) -> usize {
+        let at = self.tables.iter().position(|l| Arc::ptr_eq(&l.table, t));
+        at.unwrap_or_default()
+    }
+
     /// Whether the statement gives its changes to the transaction while it runs. Then it has to
     /// read all that it changes before.
     pub(super) fn flushes(&self) -> bool {
@@ -488,11 +506,13 @@ impl Links {
             .map(Some)
     }
 
+    /// Removes rows. What refers to one stays if the row that comes `instead` has the same key.
     fn remove<'f>(
         &'f self,
         run: &'f mut Run<'_>,
         path: &'f Path<'f>,
         rows: &'f [Value<'f>],
+        instead: Option<&'f [Value<'f>]>,
     ) -> Work<'f> {
         Box::pin(async move {
             self.check_depth(path)?;
@@ -512,7 +532,8 @@ impl Links {
                 };
                 let all: Vec<usize> = (0..rows.len() / width).collect();
                 gone += all.len() as u64;
-                let children = || t.children.iter().filter(|_| referred);
+                let stays = |c: &Child| instead.is_some_and(|new| same_key(rows, new, &c.parent));
+                let children = || t.children.iter().filter(|c| referred && !stays(c));
                 // A row that refers to itself cannot go if that is refused.
                 let before = |c: &Child| {
                     let own = c.table == Some(path.table) || !self.entangled;
@@ -545,6 +566,7 @@ impl Links {
         old: &'f [Value<'f>],
         new: &'f [Value<'f>],
         except: Option<usize>,
+        target: Option<&'f Target>,
     ) -> Work<'f> {
         Box::pin(async move {
             self.check_depth(path)?;
@@ -568,7 +590,6 @@ impl Links {
                     }
                     Some(None) => continue,
                 };
-                changed += (old.len() / width) as u64;
                 let moved = |c: &Child| {
                     let pairs = old.chunks_exact(width).zip(new.chunks_exact(width));
                     let moved = pairs
@@ -581,9 +602,12 @@ impl Links {
                     c.on_update == Action::Refuse || c.table.is_some_and(|t| path.has(t))
                 };
                 let children = t.children.iter().map(|c| (c, moved(c)));
+                // MySQL takes them in order, so the error can be one of what an earlier one does.
+                let whole = !self.entangled || self.lenient;
+                let before = |c: &Child| stays(c) && (whole || c.table == Some(path.table));
                 let (first, then): (Vec<_>, Vec<_>) = children
                     .filter(|c| !c.1.is_empty())
-                    .partition(|c| stays(c.0));
+                    .partition(|c| before(c.0));
                 self.refuse(run, first.into_iter(), old, width).await?;
                 if !t.parents.is_empty() {
                     let known = &mut Known::default();
@@ -593,12 +617,36 @@ impl Links {
                         return Err(Stop::Refused(t.parents[key].refused.clone()));
                     }
                 }
-                let (txn, batch) = run.changes()?;
-                for (old, new) in old.chunks_exact(width).zip(new.chunks_exact(width)) {
-                    batch.update(txn, &t.table, old, new).await?;
+                if let (Some(target), None) = (target, path.before)
+                    && target.is_taken(run, (old, new)).await?
+                {
+                    continue;
                 }
+                changed += (old.len() / width) as u64;
+                let (txn, batch) = run.changes()?;
+                let mut done = Ok(());
+                for (old, new) in old.chunks_exact(width).zip(new.chunks_exact(width)) {
+                    done = batch.update(txn, &t.table, old, new).await;
+                    if done.is_err() {
+                        break;
+                    }
+                }
+                if let Some(above) = path.before {
+                    if done.is_ok() {
+                        done = batch.checked(txn).await;
+                    }
+                    let parent = &self.tables[above.table].table.name;
+                    let key = except.map(|k| &t.parents[k].columns[..]);
+                    done = done.map_err(|e| clashes(e, t, parent, key.unwrap_or_default(), new));
+                }
+                done?;
                 for (c, which) in then {
                     let rows = (old, Some(new));
+                    if stays(c) {
+                        let c = [(c, which)].into_iter();
+                        self.refuse(run, c, old, width).await?;
+                        continue;
+                    }
                     self.follow(run, path, c, c.on_update, rows, &which).await?;
                 }
             }
@@ -661,7 +709,7 @@ impl Links {
             let Some(chunk) = next else { return Ok(()) };
             run.turn().await?;
             if new.is_none() && action == Action::Cascade {
-                self.remove(run, &path, chunk.values()).await?;
+                self.remove(run, &path, chunk.values(), None).await?;
             } else {
                 let t = &self.tables[table].table;
                 let columns = t.def.columns.len();
@@ -693,7 +741,7 @@ impl Links {
                         now.extend_from_slice(&made.row(i)[..columns]);
                     }
                 }
-                self.change(run, &path, chunk.values(), &now, Some(c.key))
+                self.change(run, &path, chunk.values(), &now, Some(c.key), None)
                     .await?;
             }
             run.cascades += 1;
@@ -711,13 +759,15 @@ impl Links {
     }
 
     /// Removes rows of table `n`, with what follows from that, or changes them if there are new
-    /// ones. It returns how many were there, and nothing if that is refused with a warning.
+    /// ones. It returns how many were there, and nothing if that is refused with a warning. A
+    /// `target` tells whether rows are to stay as they are if their key is taken.
     pub(super) async fn apply(
         &self,
         run: &mut Run<'_>,
         n: usize,
         old: &[Value<'_>],
         new: Option<&[Value<'_>]>,
+        target: Option<&Target>,
     ) -> Result<Option<u64>> {
         let mark = self.mark(run).await?;
         let path = Path {
@@ -726,8 +776,8 @@ impl Links {
             read: 0,
         };
         let done = match new {
-            Some(new) => self.change(run, &path, old, new, None).await,
-            None => self.remove(run, &path, old).await,
+            Some(new) => self.change(run, &path, old, new, None, target).await,
+            None => self.remove(run, &path, old, None).await,
         };
         match done {
             Ok(n) => Ok(Some(n)),
@@ -743,10 +793,63 @@ impl Links {
                 run.cx.pass(u32::MAX);
                 Ok(None)
             }
-            Err(Stop::Refused(why)) => Err(Error::Raised(Box::new(why))),
-            Err(Stop::Failed(e)) => Err(e),
+            Err(e) => Err(e.error()),
         }
     }
+
+    /// Removes a row of the first table to which others can refer, for a new one that takes its
+    /// place.
+    pub(super) async fn give_way(
+        &self,
+        run: &mut Run<'_>,
+        old: &[Value<'_>],
+        new: &[Value<'_>],
+    ) -> Result<()> {
+        let path = Path {
+            table: 0,
+            before: None,
+            read: 0,
+        };
+        let done = self.remove(run, &path, old, Some(new)).await;
+        done.map(|_| ()).map_err(Stop::error)
+    }
+}
+
+/// The error of a row that cannot follow to another key, as its table has one with that already.
+fn clashes(e: Failure, t: &Linked, parent: &str, columns: &[usize], rows: &[Value<'_>]) -> Failure {
+    let d = match &e {
+        Failure::Duplicate(d) if Arc::ptr_eq(&d.table, &t.table) => d,
+        _ => return e,
+    };
+    let def = &t.table.def;
+    let (name, key) = match d.index {
+        Some(i) => (&def.indexes[i].name[..], &def.indexes[i].columns),
+        None => ("PRIMARY", &def.primary_key),
+    };
+    let is = |row: &&[Value<'_>]| key.iter().zip(&d.values).all(|(&c, v)| row[c] == v.get());
+    let mut all = rows.chunks_exact(def.columns.len());
+    let first = all.clone().next();
+    let mut record = vec![];
+    for (i, v) in values_of(all.find(is).or(first).unwrap_or_default(), columns)
+        .iter()
+        .enumerate()
+    {
+        if i > 0 {
+            record.push(b'-');
+        }
+        v.write_text(&mut record);
+    }
+    let text = format!(
+        "Foreign key constraint for table '{parent}', record '{}' would lead to a duplicate entry \
+         in table '{}', key '{name}'",
+        String::from_utf8_lossy(&record),
+        t.table.name
+    );
+    let why = Raised {
+        code: 1761,
+        text: text.into(),
+    };
+    Error::Raised(Box::new(why)).into()
 }
 
 /// Computes again what depends on the columns that a foreign key has changed.

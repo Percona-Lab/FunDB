@@ -79,6 +79,10 @@ impl Session {
                 if let Some(like) = &x.refer_table {
                     self.needs(like, p::SELECT)?;
                 }
+                let own = x.cols.iter().flat_map(|c| &c.options);
+                for r in own.filter_map(|o| o.refer.as_ref()) {
+                    self.needs(&r.table, p::REFERENCES)?;
+                }
                 self.refers(&x.constraints)
             }
             Stmt::DropTable(x) if x.temporary_keyword != TemporaryKeyword::None => Ok(()),

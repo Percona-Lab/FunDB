@@ -2,6 +2,7 @@
 //! conditions that must hold. Statements that change rows do this work before the store gets them.
 
 use crate::ddl::{row_of, stored};
+use crate::describe;
 use crate::emit::{Layout, Leaf};
 use crate::error::error;
 use crate::expr::{Arm, Build, Column, Expr, Node};
@@ -132,7 +133,9 @@ impl Binder<'_> {
             done.insert(r.column);
             out.computed.push(r);
         }
-        for c in def.checks.iter().filter(|c| !c.not_enforced) {
+        let periods = def.checks.iter().filter(|k| k.period);
+        let all = describe::checks(def).into_iter().chain(periods);
+        for c in all.filter(|c| !c.not_enforced) {
             self.clause("check constraint expression");
             let e = self.expr(&stored::parsed(&c.expr)?)?;
             let reads = reads(&e);
@@ -215,6 +218,16 @@ impl Rules {
             }
             Ok(())
         })
+    }
+
+    /// Adds the generated columns that depend on some columns.
+    pub fn dependent(&self, mut columns: BTreeSet<usize>) -> BTreeSet<usize> {
+        for r in self.computed.iter().filter(|r| r.generated) {
+            if !r.reads.is_disjoint(&columns) {
+                columns.insert(r.column);
+            }
+        }
+        columns
     }
 
     /// Computes what depends on columns that a statement changes. `stamps` are columns that get

@@ -234,6 +234,8 @@ pub struct Vars {
     pub most_warnings: usize,
     /// Notes are kept.
     pub with_notes: bool,
+    /// Foreign keys are checked.
+    pub foreign_keys: bool,
     /// How often a part of a recursive query may run.
     pub most_rounds: u64,
     pub shared: Arc<Mutex<Shared>>,
@@ -265,7 +267,7 @@ pub struct Vars {
 }
 
 /// The variables that have fields in `Vars`.
-const FIELDS: [&str; 23] = [
+const FIELDS: [&str; 24] = [
     "cte_max_recursion_depth",
     "max_recursive_iterations",
     "group_concat_max_len",
@@ -287,6 +289,7 @@ const FIELDS: [&str; 23] = [
     "sql_select_limit",
     "max_error_count",
     "sql_notes",
+    "foreign_key_checks",
     "timestamp",
     "last_insert_id",
 ];
@@ -365,6 +368,7 @@ impl Vars {
             select_limit: u64::MAX,
             most_warnings: 1024,
             with_notes: true,
+            foreign_keys: true,
             most_rounds: 1000,
             shared: Arc::default(),
             warnings: vec![],
@@ -705,6 +709,7 @@ impl Vars {
             "cte_max_recursion_depth" | "max_recursive_iterations" => self.most_rounds = v.n,
             "max_error_count" => self.most_warnings = v.n as usize,
             "sql_notes" => self.with_notes = v.n != 0,
+            "foreign_key_checks" => self.foreign_keys = v.n != 0,
             "time_zone" => self.zone = zone_named(words.as_bytes()).unwrap_or(TimeZone::UTC),
             "character_set_connection" => {
                 let c = charset::charset(&words, maria);

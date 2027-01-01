@@ -581,7 +581,12 @@ impl Statements {
         key.extend_from_slice(&vars.access.rights().id.to_le_bytes());
         key.push(crate::fields::collation_id(vars.text) as u8);
         let zoned = vars.zone != TimeZone::UTC;
-        key.push(serializable as u8 | (given.literals as u8) << 1 | (zoned as u8) << 2);
+        key.push(
+            serializable as u8
+                | (given.literals as u8) << 1
+                | (zoned as u8) << 2
+                | (vars.foreign_keys as u8) << 3,
+        );
         for v in given.values {
             let v = v.get();
             key.extend_from_slice(&[v.kind as u8, v.scale]);
@@ -647,6 +652,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         next_param: 0,
         uses: vec![],
         volatile: false,
+        links: None,
         assigns: false,
         scopes: vec![],
         with: vec![],
@@ -798,6 +804,7 @@ fn make(
         serializable,
         depth: 0,
         shared: vec![],
+        links: b.links.take(),
     };
     let of_change = change.as_mut().and_then(Change::query);
     if let Some(block) = block.as_mut().or(of_change) {

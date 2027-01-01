@@ -70,7 +70,7 @@ func main() {
 	}
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
-		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))}), zonesSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 9))}), viewsSetup) {
+		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))}), zonesSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 9))}), viewsSetup, keysSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 10))})) {
 			if strings.Contains(q, "DATABASE") || strings.HasPrefix(q, "USE") {
 				q = strings.ReplaceAll(q, "statements", *database)
 			}
@@ -90,7 +90,7 @@ func main() {
 		}
 	}
 	same, unsupported, shown := map[string]int{}, map[string]int{}, 0
-	wrong := map[string]int{}
+	wrong, failed := map[string]int{}, map[string]int{}
 	why, seen := map[string]int{}, map[string]int{}
 	for range *count {
 		k := chosen[g.IntN(len(chosen))]
@@ -116,6 +116,7 @@ func main() {
 				"u": "SELECT * FROM u1 ORDER BY id",
 				"d": "SELECT * FROM d1 ORDER BY id",
 				"j": "SELECT 1 AS t, id, b FROM j1 UNION ALL SELECT 2, id, b FROM j2 UNION ALL SELECT 3, id, b FROM j3 ORDER BY t, id",
+				"k": "SELECT 1 AS t, k1.* FROM k1 UNION ALL SELECT 2, k2.* FROM k2 UNION ALL SELECT 3, k3.* FROM k3 UNION ALL SELECT 4, k4.* FROM k4 UNION ALL SELECT 5, k5.* FROM k5",
 				"z": "SELECT id, ts + 0, t3 + 0, dt, d + 0, k FROM z1 UNION ALL SELECT -1, ts + 0, 0, 0, g, n FROM z2",
 			}[changed(k.name, q)])
 			s.run("ROLLBACK")
@@ -136,9 +137,15 @@ func main() {
 			continue
 		}
 		right := answers[len(answers)-1]
+		if right.code == 6575 { // MySQL goes through at most 30 tables
+			unsupported[k.name]++
+			continue
+		}
 		d := difference(answers[0], right)
 		if d == "" {
-			same[k.name]++
+			if same[k.name]++; right.code != 0 {
+				failed[k.name]++
+			}
 			for i := 1; i < len(all)-1; i++ {
 				if d := difference(answers[i], right); d != "" {
 					wrong["only "+all[i].name]++
@@ -169,7 +176,7 @@ func main() {
 			fmt.Printf("%s: %s\n  %s\n", who, q, d)
 		}
 	}
-	fmt.Println("same:", same)
+	fmt.Println("same:", same, "of them errors:", failed)
 	fmt.Println("unsupported:", unsupported, why)
 	fmt.Println("different:", wrong)
 }

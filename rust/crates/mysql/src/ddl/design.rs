@@ -181,7 +181,7 @@ impl Design {
     }
 
     /// The columns of a key, and how many characters it has of each. That is empty if it has all.
-    fn key_columns(&mut self, vars: &Vars, k: &Key) -> Result<(Vec<usize>, Vec<usize>)> {
+    pub fn key_columns(&mut self, vars: &Vars, k: &Key) -> Result<(Vec<usize>, Vec<usize>)> {
         let (mut columns, mut prefixes) = (vec![], vec![]);
         for p in k.parts {
             let c = match (&p.column, &p.expr) {

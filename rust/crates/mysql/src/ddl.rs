@@ -6,6 +6,7 @@
 
 mod column;
 mod design;
+mod foreign;
 pub mod print;
 pub mod rewrite;
 mod run;
@@ -25,14 +26,15 @@ use crate::types::Type;
 use crate::variables::Vars;
 use column::{Also, column};
 use design::{Design, Key, KeyKind, several_primary};
+use foreign::Foreign;
 use fundb_collate::Collation;
 use fundb_engine::{Error, Result};
 use fundb_parser::{
     ConstraintType, CreateTableStmt, DatabaseOption, DatabaseOptionType, Expr as Ast,
     IndexPartSpecification, NodeRef, TableOption, TableOptionType, Text,
 };
-use fundb_store::Failure;
-use fundb_store::catalog::{Collated, Column, ColumnType, IndexState, Table as Definition};
+use fundb_store::catalog::{Collated, Column, ColumnType, Compat, IndexState, Table as Definition};
+use fundb_store::{Catalog, Failure};
 
 fn too_long_name(n: &str) -> Error {
     error(1059, format!("Identifier name '{n}' is too long"))
@@ -314,14 +316,16 @@ fn place(e: &Ast) -> u32 {
     first
 }
 
-/// The definition of a table from CREATE TABLE. `collation` is that of the database, `extra` has
-/// the columns of a query.
+/// The definition of a table from CREATE TABLE in the database `schema`. `extra` has the columns of
+/// a query.
 fn table(
     vars: &mut Vars,
     x: &CreateTableStmt,
-    collation: Collation,
+    (catalog, schema): (&Catalog, &str),
     extra: Vec<Column>,
 ) -> Result<Created> {
+    let collation = catalog.schemas.get(schema);
+    let collation = collation.ok_or_else(|| unknown_schema(schema))?;
     if x.partition.is_some() {
         return Err(unsupported("partitions"));
     }
@@ -329,10 +333,10 @@ fn table(
     let name = name.unwrap_or_default();
     let options = Options::read(vars, &name, &x.options, &x.text)?;
     let mut d = Design::new(&name);
-    d.def.collation = Collated(collation);
+    d.def.collation = collation.def.collation;
     options.apply(&mut d.def);
     // Keys of columns come before those of the table.
-    let (mut keys, mut checks) = (vec![], vec![]);
+    let (mut keys, mut checks, mut foreign) = (vec![], vec![], vec![]);
     let mut own: Vec<(KeyKind, IndexPartSpecification)> = vec![];
     for c in &x.cols {
         let (column, also) = column(vars, c, &d)?;
@@ -340,8 +344,12 @@ fn table(
             primary, unique, ..
         } = also;
         d.add(column, None)?;
-        if !also.references.is_empty() {
-            return Err(unsupported("foreign keys"));
+        if vars.modes.compat != Compat::MySql80 {
+            foreign.extend(
+                also.references
+                    .iter()
+                    .filter_map(|o| Foreign::of_column(c, o)),
+            );
         }
         for (is, kind) in [(primary, KeyKind::Primary), (unique, KeyKind::Unique)] {
             if is {
@@ -385,7 +393,7 @@ fn table(
             (ConstraintType::Check, Some(e)) => {
                 checks.push((k.name.as_str(), e, k.enforced, None));
             }
-            (ConstraintType::ForeignKey, _) => return Err(unsupported("foreign keys")),
+            (ConstraintType::ForeignKey, _) => foreign.extend(Foreign::of(k, name)),
             _ => keys.push(Key::of(k, name)?),
         }
     }
@@ -412,6 +420,7 @@ fn table(
     for k in &others {
         d.add_key(vars, k)?;
     }
+    d.add_foreign(vars, (catalog, schema), &foreign)?;
     Ok(Created {
         def: d.finish(vars)?,
         first: options.first,

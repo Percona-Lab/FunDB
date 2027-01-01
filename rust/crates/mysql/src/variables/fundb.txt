@@ -81,7 +81,6 @@ all	!	resultset_metadata
 all	!	show_create_table_verbosity
 all	!	show_create_table_skip_secondary_engine
 all	!	enable_cascade_triggers
-all	!	restrict_fk_on_non_standard_key
 all	!	innodb_ft_server_stopword_table
 all	!	innodb_ft_user_stopword_table
 all	!	innodb_ft_enable_stopword

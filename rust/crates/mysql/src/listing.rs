@@ -151,6 +151,7 @@ const TABLES: &[(&str, Make)] = &[
     ("TABLE_CONSTRAINTS", constraints),
     ("CHECK_CONSTRAINTS", checks),
     ("KEY_COLUMN_USAGE", key_usage),
+    ("REFERENTIAL_CONSTRAINTS", referential),
     ("ENGINES", engines),
     ("COLLATIONS", collations),
     ("CHARACTER_SETS", charsets),
@@ -435,6 +436,19 @@ fn constraints(_: &Vars, c: &Catalog) -> Result<Listing> {
                 ]);
             }
         }
+        for k in describe::foreign_keys(&t.def) {
+            let (schema, name) = (&t.schema[..], &k.name[..]);
+            let row = row![
+                "def",
+                schema,
+                name,
+                schema,
+                &t.name[..],
+                "FOREIGN KEY",
+                "YES"
+            ];
+            rows.push(row);
+        }
         for k in describe::checks(&t.def) {
             let schema = &t.schema[..];
             let mut row = row!["def", schema, &k.name[..], schema, &t.name[..], "CHECK"];
@@ -468,10 +482,52 @@ fn key_usage(_: &Vars, c: &Catalog) -> Result<Listing> {
             row.extend(row![k.of().0, k.number, none(), none(), none(), none()]);
             rows.push(row);
         }
+        for k in describe::foreign_keys(&t.def) {
+            let schema = &t.schema[..];
+            for (i, (&c, parent)) in k.columns.iter().zip(&k.parent).enumerate() {
+                let n = i as u64 + 1;
+                let mut row = row!["def", schema, &k.name[..], "def", schema, &t.name[..]];
+                row.extend(row![&t.def.columns[c].name[..], n, n]);
+                row.extend(row![&k.schema[..], &k.table[..], &parent[..]]);
+                rows.push(row);
+            }
+        }
     }
     let names = "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME TABLE_CATALOG TABLE_SCHEMA \
         TABLE_NAME COLUMN_NAME ORDINAL_POSITION# POSITION_IN_UNIQUE_CONSTRAINT# \
         REFERENCED_TABLE_SCHEMA REFERENCED_TABLE_NAME REFERENCED_COLUMN_NAME";
+    Ok(Listing::new(names, rows))
+}
+
+fn referential(_: &Vars, c: &Catalog) -> Result<Listing> {
+    let mut rows = vec![];
+    for t in tables_of(c, None) {
+        for k in describe::foreign_keys(&t.def) {
+            let parent = c.table(&k.schema, &k.table);
+            let unique = parent.and_then(|p| {
+                let columns = crate::links::referred(k, &p.def)?;
+                crate::links::unique_key(&p.def, &columns)
+            });
+            let rule = |on: &str| match on {
+                "" => "NO ACTION".to_string(),
+                on => on.to_string(),
+            };
+            let mut row = row![
+                "def",
+                &t.schema[..],
+                &k.name[..],
+                "def",
+                &k.schema[..],
+                unique
+            ];
+            row.extend(row!["NONE", rule(&k.on_update), rule(&k.on_delete)]);
+            row.extend(row![&t.name[..], &k.table[..]]);
+            rows.push(row);
+        }
+    }
+    let names = "CONSTRAINT_CATALOG CONSTRAINT_SCHEMA CONSTRAINT_NAME UNIQUE_CONSTRAINT_CATALOG \
+        UNIQUE_CONSTRAINT_SCHEMA UNIQUE_CONSTRAINT_NAME MATCH_OPTION UPDATE_RULE DELETE_RULE \
+        TABLE_NAME REFERENCED_TABLE_NAME";
     Ok(Listing::new(names, rows))
 }
 
@@ -748,7 +804,7 @@ pub fn show(
                     }
                 }
             }
-            let text = describe::create_table(&t.name, &def, vars.next_number);
+            let text = describe::create_table(&t.schema, &t.name, &def, vars.next_number);
             Listing::new("Table Create", vec![row![&t.name[..], text]]).rename(1, "Create Table")
         }
         S::Columns => columns(vars, shown()?, x),

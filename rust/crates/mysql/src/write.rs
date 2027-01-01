@@ -7,6 +7,7 @@ use crate::error::{code, error, unknown_column, unsupported};
 use crate::expr::{Build, Expr, Node, SOURCES, SUBQUERY};
 use crate::front::{Cx, Front, first};
 use crate::functions::{at_start, to_session};
+use crate::links::Does;
 use crate::path::{Path, paths};
 use crate::plan::{Aim, Needs, Planner, appended, one_row};
 use crate::query::{Block, Hinted, Source, SourceColumn};
@@ -284,7 +285,6 @@ fn check_table(t: &Table, alias: &str, what: &str) -> Result<()> {
         return Err(not_updatable(alias, what));
     }
     let lacks = [
-        (!d.foreign_keys.is_empty(), "foreign keys"),
         (!d.triggers.is_empty(), "triggers"),
         (d.versioning.is_some() || d.period.is_some(), "periods"),
         (!d.fulltext.is_empty(), "FULLTEXT indexes"),
@@ -565,8 +565,17 @@ impl Binder<'_> {
         let source = |i: usize| now.get(&i).copied().unwrap_or(i);
         let rules = rules.into_iter().map(|(i, r)| (source(i), r)).collect();
         let places = places.iter().map(|p| (source(p.0), p.2.column));
-        let set = places.zip(values).map(|((s, c), e)| (s, c, e)).collect();
+        let set: Vec<_> = places.zip(values).map(|((s, c), e)| (s, c, e)).collect();
         let ignore = x.ignore_err;
+        let rules: BTreeMap<usize, Rules> = rules;
+        let mut own = vec![];
+        for &i in rules.keys() {
+            if let Some(t) = block.sources[i].table() {
+                let columns = set.iter().filter(|s| s.0 == i).map(|s| s.1);
+                own.push(Does::new(t, [false; 2], columns));
+            }
+        }
+        self.link(own, ignore, rules.len())?;
         Ok(Change::Update(Box::new(Update {
             block,
             ignore,
@@ -626,6 +635,9 @@ impl Binder<'_> {
                 open_view(&mut block, i, &mut [])?;
             }
         }
+        let tables = from.iter().filter_map(|&i| block.sources[i].table());
+        let own = tables.map(|t| Does::new(t, [false, true], []));
+        self.link(own.collect(), x.ignore_err, 0)?;
         Ok(Change::Delete(Box::new(block), from))
     }
 
@@ -646,6 +658,13 @@ impl Binder<'_> {
         let several = !matches!(&made.from, From::Rows(r) if r.len() == 1);
         check_own_reads(&block, &made.table, several)?;
         made.block = block;
+        let set = match &made.clash {
+            How::Update(set, _) => &set[..],
+            _ => &[],
+        };
+        let columns = set.iter().map(|s| s.0);
+        let own = Does::new(&made.table, [true, x.is_replace], columns);
+        self.link(vec![own], x.ignore_err, 1)?;
         Ok(Change::Insert(Box::new(made)))
     }
 
@@ -1046,7 +1065,7 @@ impl Planner<'_> {
                 return Err(Error::Plan("a target that is no table"));
             };
             targets.push(Target {
-                link: 0,
+                link: self.links.as_ref().map_or(0, |l| l.place(table)),
                 table: table.clone(),
                 old: first_register(&stage.layout, i as u32, table)?,
                 new: 0,
@@ -1058,12 +1077,12 @@ impl Planner<'_> {
         }
         let below = stage.finish().node;
         Ok(Changing {
+            tables: self.linked(vec![]),
             node: Box::new(steps::Delete {
                 below,
                 targets,
-                links: None,
+                links: self.links.take(),
             }),
-            tables: vec![],
             unsafe_rows,
         })
     }
@@ -1109,7 +1128,7 @@ impl Planner<'_> {
             }
             tables.push(table.clone());
             targets.push(Target {
-                link: 0,
+                link: self.links.as_ref().map_or(0, |l| l.place(table)),
                 table: table.clone(),
                 old,
                 new,
@@ -1123,14 +1142,22 @@ impl Planner<'_> {
         }
         let below = stage.finish().node;
         Ok(Changing {
+            tables: self.linked(tables),
             node: Box::new(steps::Update {
                 below,
                 targets,
-                links: None,
+                links: self.links.take(),
             }),
-            tables,
             unsafe_rows: has_no_key(b, sources.iter().copied()),
         })
+    }
+
+    /// Adds the tables that can change because of foreign keys, for functions.
+    fn linked(&self, own: Vec<Arc<Table>>) -> Vec<Arc<Table>> {
+        let more = self.links.iter().flat_map(|l| &l.tables);
+        own.into_iter()
+            .chain(more.map(|l| l.table.clone()))
+            .collect()
     }
 
     fn all_columns(&self, t: &Arc<Table>) -> Arc<Access> {
@@ -1264,8 +1291,9 @@ impl Planner<'_> {
         });
         let below = stage.finish().node;
         Ok(Changing {
+            tables: self.linked(vec![t.clone()]),
             node: Box::new(steps::Insert {
-                links: None,
+                links: self.links.take(),
                 below,
                 table: t.clone(),
                 row,
@@ -1273,7 +1301,6 @@ impl Planner<'_> {
                 clash,
                 access: self.all_columns(t),
             }),
-            tables: vec![t.clone()],
             unsafe_rows: false,
         })
     }

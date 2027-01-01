@@ -7,6 +7,7 @@ use crate::json_table::ARGUMENT;
 use crate::query::{Block, Hinted, Loose, Outer, RESULT, Source, SourceColumn, What};
 use crate::types::{Document, Type};
 use crate::with::With;
+use fundb_engine::steps::Links;
 use fundb_engine::{Raised, Result};
 use fundb_parser::{
     ColumnName, IndexHint, IndexHintScope, IndexHintType, Join, JoinType, OnCondition, ResultSet,
@@ -68,6 +69,8 @@ pub struct Binder<'s> {
     pub uses: Vec<Arc<Table>>,
     /// The plan depends on something that can change at any time.
     pub volatile: bool,
+    /// What foreign keys demand of the rows that the statement changes.
+    pub links: Option<Box<Links>>,
     /// A table has columns that are computed, see `computed`.
     pub indexed: bool,
     /// The statement sets user variables.

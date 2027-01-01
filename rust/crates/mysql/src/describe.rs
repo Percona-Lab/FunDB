@@ -1,6 +1,6 @@
 //! Definitions as SHOW, DESCRIBE and `information_schema` tell them.
 
-use fundb_store::catalog::{Check, Column, ColumnType, Index, Table as Definition};
+use fundb_store::catalog::{Check, Column, ColumnType, ForeignKey, Index, Table as Definition};
 use fundb_store::{Kind, Value};
 use std::fmt::Write;
 
@@ -338,6 +338,40 @@ pub fn checks(t: &Definition) -> Vec<&Check> {
     all
 }
 
+/// The foreign keys of a table in the order of their names.
+pub fn foreign_keys(t: &Definition) -> Vec<&ForeignKey> {
+    let mut all: Vec<&ForeignKey> = t.foreign_keys.iter().collect();
+    all.sort_by_key(|k| k.name.to_lowercase());
+    all
+}
+
+/// A foreign key of a table of `schema`, as it is `shown` or as errors have it.
+pub fn foreign_text(t: &Definition, k: &ForeignKey, schema: &str, shown: bool) -> String {
+    let quoted = |n: &str| match shown {
+        true => quote_name(n),
+        false => format!("`{n}`"),
+    };
+    let list = |all: Vec<String>| all.join(", ");
+    let own = k.columns.iter().map(|&c| quoted(&t.columns[c].name));
+    let mut table = quoted(&k.table);
+    if k.schema != schema {
+        table = format!("{}.{table}", quoted(&k.schema));
+    }
+    let mut text = format!(
+        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {table} ({})",
+        quoted(&k.name),
+        list(own.collect()),
+        list(k.parent.iter().map(|n| quoted(n)).collect())
+    );
+    for (on, action) in [("DELETE", &k.on_delete), ("UPDATE", &k.on_update)] {
+        let hidden = ["", "NO ACTION"].contains(&&action[..]) || !shown && action == "SET DEFAULT";
+        if !hidden {
+            let _ = write!(text, " ON {on} {action}");
+        }
+    }
+    text
+}
+
 /// The options of an index as they follow its columns.
 fn index_options(btree: bool, comment: &str, invisible: bool) -> String {
     let mut l = String::new();
@@ -354,7 +388,7 @@ fn index_options(btree: bool, comment: &str, invisible: bool) -> String {
 }
 
 /// The statement that creates a table. `next` is the next number of AUTO_INCREMENT.
-pub fn create_table(name: &str, t: &Definition, next: u64) -> String {
+pub fn create_table(schema: &str, name: &str, t: &Definition, next: u64) -> String {
     let shown = t.columns.iter().filter(|c| !c.hidden);
     let mut lines: Vec<String> = shown.map(|c| column_text(t, c)).collect();
     if !has_hidden_key(t) {
@@ -380,6 +414,9 @@ pub fn create_table(name: &str, t: &Definition, next: u64) -> String {
             l += " /*!50100 WITH PARSER `ngram` */ ";
         }
         lines.push(l);
+    }
+    for k in foreign_keys(t) {
+        lines.push(format!("  {}", foreign_text(t, k, schema, true)));
     }
     for k in checks(t) {
         let mut l = format!("  CONSTRAINT {} CHECK ({})", quote_name(&k.name), k.expr);

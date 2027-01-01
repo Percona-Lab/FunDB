@@ -1,6 +1,7 @@
 //! Carries out the statements that define something.
 
 use super::design::duplicate_check;
+use super::foreign::{Checks, may_drop, may_drop_index, may_empty};
 use super::*;
 use crate::answer::Answer;
 use crate::front::lock;
@@ -70,7 +71,17 @@ impl Session {
             }
             Stmt::DropDatabase(x) => {
                 let name = x.name.o().as_str();
-                let n = match db.drop_schema(&name).await {
+                let checks = self.vars.foreign_keys;
+                let may = |c: &Catalog| {
+                    let tables = c.schemas.get(&*name).into_iter();
+                    let tables = tables.flat_map(|s| s.tables.keys());
+                    let all: Vec<_> = tables.map(|t| (&*name, &**t)).collect();
+                    if checks {
+                        may_drop(c, &all)?;
+                    }
+                    Ok(())
+                };
+                let n = match db.drop_schema_if(&name, may).await {
                     Err(Failure::NoSchema) => {
                         let text = format!("Can't drop database '{name}'; database doesn't exist");
                         if !x.if_exists {
@@ -110,7 +121,12 @@ impl Session {
                 if tables::forget(&self.server.stats, known.as_deref(), &schema, &name)? {
                     return Ok(Some(0));
                 }
-                let done = db.truncate_table((&schema, &name)).await;
+                let (of, checks) = ((&*schema, &*name), self.vars.foreign_keys);
+                let may = |c: &Catalog| match checks {
+                    true => Ok(may_empty(c, of)?),
+                    false => Ok(()),
+                };
+                let done = db.truncate_table_if(of, may).await;
                 done.map_err(|e| match e {
                     Failure::NotATable => no_such_table(&schema, &name),
                     e => explain(e, &schema, &name),
@@ -180,7 +196,6 @@ impl Session {
             }
             return Err(error(1050, exists));
         }
-        let collation = s.def.collation.0;
         let t = if let Some(of) = &x.refer_table {
             let (from, other) = (self.schema_of(of)?, of.name.o().as_str());
             let t = c.table(&from, &other);
@@ -200,7 +215,7 @@ impl Session {
                 }
                 None => vec![],
             };
-            super::table(&mut self.vars, x, collation, extra)?
+            super::table(&mut self.vars, x, (&c, &schema), extra)?
         };
         if !t.def.checks.is_empty() {
             let known = |n: &str| {
@@ -211,10 +226,13 @@ impl Session {
                 return Err(duplicate_check(&k.name));
             }
         }
-        match db
-            .create_table((&schema, &name), &t.def, t.first, false)
-            .await
-        {
+        let checks = Checks::of(&self.vars);
+        let of = (&*schema, &*name);
+        for (code, text) in checks.check(&c, of, &t.def)? {
+            self.vars.note(code, text);
+        }
+        let may = |c: &Catalog| Ok(checks.check(c, of, &t.def).map(|_| ())?);
+        match db.create_table_if(of, &t.def, t.first, false, may).await {
             Err(Failure::TableExists) if x.if_not_exists => {
                 self.vars.note(1050 | NOTE, exists);
                 return Ok(false);
@@ -294,7 +312,12 @@ impl Session {
             let of = |i: &usize| format!("{}.{}", names[*i].0, names[*i].1);
             missing.iter().map(of).collect::<Vec<_>>().join(",")
         };
-        match db.drop_tables(&all, x.if_exists).await {
+        let checks = self.vars.foreign_keys;
+        let may = |c: &Catalog| match checks {
+            true => Ok(may_drop(c, &all)?),
+            false => Ok(()),
+        };
+        match db.drop_tables_if(&all, x.if_exists, may).await {
             Ok(missing) => {
                 for i in missing {
                     let text = format!("Unknown table '{}'", list(&[i]));
@@ -361,6 +384,10 @@ impl Session {
     async fn drop_index(&mut self, x: &DropIndexStmt) -> Result<()> {
         let (schema, name) = (self.schema_of(&x.table)?, x.table.name.o().as_str());
         let index = x.index_name.as_str();
+        let c = self.server.db.catalog().await?;
+        if let Some(t) = c.table(&schema, &name) {
+            may_drop_index(&c, t, &index)?;
+        }
         match self.server.db.drop_index((&schema, &name), &index).await {
             Err(Failure::NoIndex) if x.if_exists => Ok(()),
             Err(Failure::NoIndex) => Err(explain(Failure::NoIndex, &schema, &index)),

@@ -93,9 +93,7 @@ impl Joint {
                 if new == now {
                     continue;
                 }
-                if let Some(l) = &targets[*n].leave_out
-                    && targets[*n].is_taken(run, l, (&old, &new)).await?
-                {
+                if targets[*n].is_taken(run, (&old, &new)).await? {
                     continue;
                 }
                 now = new;
@@ -104,7 +102,7 @@ impl Joint {
             if let Some((n, _)) = changes.first().filter(|_| now != old) {
                 let t = &targets[*n];
                 if let Some(links) = links {
-                    let done = links.apply(run, t.link, &old, Some(&now)).await?;
+                    let done = links.apply(run, t.link, &old, Some(&now), None).await?;
                     updated *= done.unwrap_or_default();
                 } else {
                     let (txn, batch) = run.changes()?;
@@ -127,13 +125,15 @@ impl Target {
         &row[self.old as usize..][..self.table.def.columns.len()]
     }
 
-    /// Whether a changed row has a key that another row has.
-    async fn is_taken(
+    /// Whether a changed row is to stay as it is, for another one has its key.
+    pub(super) async fn is_taken(
         &self,
         run: &mut Run<'_>,
-        (access, warn): &(Arc<Access>, Warn),
         (old, new): (&[Value<'_>], &[Value<'_>]),
     ) -> Result<bool> {
+        let Some((access, warn)) = &self.leave_out else {
+            return Ok(false);
+        };
         let t = &self.table;
         let differs = |c: usize| old[c] != new[c];
         let own = |row: &[Value<'_>]| t.def.primary_key.iter().all(|&c| row[c] == old[c]);
@@ -281,13 +281,7 @@ impl<'p> State<'p> {
         };
         let mut new = new.chunks(step);
         for old in old.chunks(step) {
-            let new = new.next();
-            if let (Some(l), Some(new)) = (&t.leave_out, new)
-                && t.is_taken(run, l, (old, new)).await?
-            {
-                continue;
-            }
-            let Some(done) = links.apply(run, t.link, old, new).await? else {
+            let Some(done) = links.apply(run, t.link, old, new.next(), Some(t)).await? else {
                 continue;
             };
             match self.updates {
@@ -348,9 +342,7 @@ impl<'p> State<'p> {
                         l.1.extend_from_slice(new);
                         continue;
                     }
-                    if let Some(l) = &t.leave_out
-                        && t.is_taken(run, l, (old, new)).await?
-                    {
+                    if t.is_taken(run, (old, new)).await? {
                         continue;
                     }
                     let (txn, batch) = run.changes()?;

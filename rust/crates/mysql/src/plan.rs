@@ -14,7 +14,7 @@ use crate::query::{
 };
 use crate::rewrite::mentions;
 use crate::stage::Stage;
-use fundb_engine::steps::{self, JoinKind, Reduce, Seek};
+use fundb_engine::steps::{self, JoinKind, Links, Reduce, Seek};
 use fundb_engine::{Context, Error, Node as Plan, Operand, Pipe, Program, Raised, Result, Work};
 use fundb_parser::deep;
 use fundb_store::table::Table;
@@ -55,6 +55,8 @@ pub struct Planner<'a> {
     pub depth: usize,
     /// The queries of WITH that run once for all sources that read them.
     pub shared: Vec<Common>,
+    /// What foreign keys demand of the rows that a statement changes.
+    pub links: Option<Box<Links>>,
 }
 
 /// A query that is ready to run.

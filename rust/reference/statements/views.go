@@ -24,7 +24,7 @@ var changedTable = regexp.MustCompile(`\b(i1|u1|d1|j[123])\b`)
 func viewed(g *generator, changes bool) string {
 	var l []func(g *generator) string
 	for _, k := range statements {
-		if k.changes == changes && k.name != "define" && k.name[0] != 'z' && k.name[0] != 'v' {
+		if k.changes == changes && k.name != "define" && k.name[0] != 'z' && k.name[0] != 'v' && k.name[0] != 'k' {
 			l = append(l, k.make)
 		}
 	}
