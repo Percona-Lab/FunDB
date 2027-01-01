@@ -1,10 +1,13 @@
 package test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -176,4 +179,116 @@ func TestSetOption(t *testing.T) {
 			t.Errorf("FunDB %q\nMySQL %q", got, my)
 		}
 	}
+}
+
+// wire runs f with a raw connection to FunDB and to MySQL, if there is one, and compares
+// what it returns.
+func wire(t *testing.T, f func(address string, connect func() *client.Conn) []string) []string {
+	t.Helper()
+	on := func(address, user, password string) []string {
+		return f(address, func() *client.Conn {
+			p, err := client.Connect(address, user, password, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { p.Close() })
+			return p
+		})
+	}
+	got := on(addr, "root", "secret")
+	if dsn := os.Getenv("MYSQL_DSN"); dsn != "" {
+		c, err := driver.ParseDSN(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if my := on(c.Addr, c.User, c.Passwd); !slices.Equal(got, my) {
+			t.Errorf("FunDB %q\nMySQL %q", got, my)
+		}
+	}
+	return got
+}
+
+// TestStatusFlags checks what clients are told about quoting and autocommit, as they quote
+// texts by that.
+//
+// Not parallel: it changes the global SQL mode.
+func TestStatusFlags(t *testing.T) {
+	open(t, true)
+	const both = mysql.SERVER_STATUS_AUTOCOMMIT | mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED
+	got := wire(t, func(address string, connect func() *client.Conn) (log []string) {
+		note := func(what string, status uint16) { log = append(log, fmt.Sprintf("%s: %x", what, status&both)) }
+		run := func(p *client.Conn, query string) uint16 {
+			r, err := p.Execute(query)
+			if err != nil {
+				t.Fatal(query, ": ", err)
+			}
+			return r.Status
+		}
+		greeting := func() uint16 {
+			c, err := net.Dial("tcp", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			b := make([]byte, 200)
+			n, err := io.ReadAtLeast(c, b, 60)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, _ := bytes.Cut(b[5:n], []byte{0}) // after the version: id, salt, 0, capabilities, collation
+			return binary.LittleEndian.Uint16(rest[4+8+1+2+1:])
+		}
+		admin := connect()
+		note("greeting", greeting())
+		note("connected", run(admin, "SET @old=@@GLOBAL.sql_mode"))
+		defer run(admin, "SET GLOBAL sql_mode=@old")
+		note("SET GLOBAL", run(admin, "SET GLOBAL sql_mode='NO_BACKSLASH_ESCAPES'"))
+		note("new greeting", greeting())
+		p := connect()
+		note("new connection", run(p, "DO 1"))
+		run(p, "SET sql_mode=''")
+		note("both off", run(p, "SET autocommit=0"))
+		p.ResetSequence()
+		if err := p.WritePacket([]byte{0, 0, 0, 0, mysql.COM_RESET_CONNECTION}); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := p.ReadPacket(); err != nil || r[0] != mysql.OK_HEADER {
+			t.Fatal(r, err)
+		}
+		note("reset", run(p, "DO 1"))
+		return log
+	})
+	if want := []string{"greeting: 2", "connected: 2", "SET GLOBAL: 2", "new greeting: 202", "new connection: 202", "both off: 0", "reset: 202"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+// TestParameterTypes checks what clients are told about the parameters of LIMIT, and that
+// they can be sent in that way.
+func TestParameterTypes(t *testing.T) {
+	db := open(t, true)
+	got := wire(t, func(_ string, connect func() *client.Conn) (log []string) {
+		p := connect()
+		for _, q := range []string{"SELECT 1 LIMIT ?", "SELECT 1 LIMIT ?, ?", "SELECT ? LIMIT ? OFFSET ?", "(SELECT ? LIMIT ?) UNION (SELECT 2 LIMIT ?) LIMIT ?", "SELECT (SELECT ? LIMIT ?)", "SELECT concat(?, '?')"} {
+			st, err := p.Prepare(q)
+			if err != nil {
+				t.Fatal(q, ": ", err)
+			}
+			fields, err := st.GetParamFields()
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := q
+			for _, f := range fields {
+				line += fmt.Sprintf(" [%s type %d flags %x length %d decimals %d]", f.Name, f.Type, f.Flag, f.ColumnLength, f.Decimal)
+			}
+			log = append(log, line)
+			st.Close()
+		}
+		return log
+	})
+	if len(got) != 6 || strings.Count(got[3], "type 8 flags a0") != 3 {
+		t.Errorf("%q", got)
+	}
+	want(t, db, []string{"1"}, "SELECT 1")
 }

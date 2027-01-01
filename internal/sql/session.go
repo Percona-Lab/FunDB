@@ -288,6 +288,8 @@ func NewSession(db *store.DB, global *Settings) *Session {
 // Attach gives the session its connection once the client is authenticated.
 func (s *Session) Attach(c *server.Conn) {
 	s.conn = c
+	c.UnsetStatus(mysql.SERVER_STATUS_AUTOCOMMIT | mysql.SERVER_STATUS_NO_BACKSLASH_ESCAPED) // of the session before
+	c.SetStatus(s.InitialStatus())
 	if s.port == "" { // later c.Conn changes, and others ask for the port
 		_, s.port, _ = net.SplitHostPort(c.RemoteAddr().String())
 		s.tls, _ = c.Conn.Conn.(*tls.Conn)
@@ -1231,8 +1233,33 @@ func (s *Session) HandleStmtPrepare(query string) (int, int, any, error) {
 	for _, f := range fields {
 		h.RawColumnFields = append(h.RawColumnFields, f.Data)
 	}
+	h.RawParamFields = placeholders(st)
 	s.prepared[h] = st
 	return st.params, len(fields), h, nil
+}
+
+// What MySQL reports about a parameter: one of LIMIT, and one of which it does not know the
+// type. Some clients send numbers as the type that they find here, or else as DOUBLE, which
+// LIMIT does not take.
+var (
+	limitParam   = (&mysql.Field{Name: []byte("?"), Charset: 63, ColumnLength: 21, Type: mysql.MYSQL_TYPE_LONGLONG, Flag: mysql.BINARY_FLAG | mysql.UNSIGNED_FLAG}).Dump()
+	unknownParam = (&mysql.Field{Name: []byte("?"), Charset: 255, ColumnLength: 4 * 16383, Type: mysql.MYSQL_TYPE_VAR_STRING, Decimal: 31}).Dump()
+)
+
+// placeholders describes the parameters of st.
+func placeholders(st *statement) [][]byte {
+	if st.params == 0 {
+		return nil
+	}
+	fields := slices.Repeat([][]byte{unknownParam}, st.params)
+	c := &collector{}
+	st.node.Accept(c)
+	for _, p := range c.limits {
+		if p.Order < len(fields) {
+			fields[p.Order] = limitParam
+		}
+	}
+	return fields
 }
 
 // describe plans a statement whose parameters are not known yet.

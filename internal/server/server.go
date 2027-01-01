@@ -83,9 +83,6 @@ func New(db *store.DB, plugin string, tlsConfig *tls.Config) (*Server, error) {
 		if err := x.SetCapability(mysql.CLIENT_FOUND_ROWS | mysql.CLIENT_LOCAL_FILES | mysql.CLIENT_MULTI_STATEMENTS | mysql.CLIENT_MULTI_RESULTS); err != nil {
 			return nil, err
 		}
-		if err := x.SetInitialStatus(mysql.SERVER_STATUS_AUTOCOMMIT); err != nil {
-			return nil, err
-		}
 		x.MaxAllowedPacket = sql.MaxAllowedPacket
 		s.protocols[i] = x
 	}
@@ -191,7 +188,12 @@ func (s *Server) handle(nc net.Conn) {
 	defer s.logins.Delete(nc)
 	defer func() { h.Close(); l.leave() }()
 	h.CountConnection()
-	conn, err := s.protocols[s.settings.Compat()].NewCustomizedConn(nc, l, h)
+	protocol := s.protocols[s.settings.Compat()]
+	if err := protocol.SetInitialStatus(h.InitialStatus()); err != nil {
+		slog.Error("cannot greet a client", "error", err)
+		return
+	}
+	conn, err := protocol.NewCustomizedConn(nc, l, h)
 	if err != nil {
 		slog.Info("connection rejected", "remote", origin(nc), "error", err.Error())
 		return

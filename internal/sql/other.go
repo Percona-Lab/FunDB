@@ -29,6 +29,7 @@ func inspect(n ast.Node) (params int, tables bool) {
 type collector struct {
 	columns []*ast.ColumnName
 	params  []*driver.ParamMarkerExpr
+	limits  []*driver.ParamMarkerExpr // those of LIMIT and OFFSET
 	tables  bool
 }
 
@@ -36,6 +37,12 @@ func (c *collector) Enter(n ast.Node) (ast.Node, bool) {
 	switch x := n.(type) {
 	case *driver.ParamMarkerExpr:
 		c.params = append(c.params, x)
+	case *ast.Limit:
+		for _, e := range []ast.ExprNode{x.Count, x.Offset} {
+			if p, ok := e.(*driver.ParamMarkerExpr); ok {
+				c.limits = append(c.limits, p)
+			}
+		}
 	case *ast.ColumnName:
 		c.columns = append(c.columns, x)
 	case *ast.TableName:

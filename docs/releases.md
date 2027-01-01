@@ -50,6 +50,8 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 
 ### Fixed
 
+* If the global `sql_mode` has `NO_BACKSLASH_ESCAPES`, clients are told when they connect, so that they quote texts in the right way.
+* `LIMIT ?` in prepared statements works with clients that send numbers as the server asks for them, such as new versions of node-mysql2.
 * Clients can turn several statements per query on and off while connected (`COM_SET_OPTION`), as Rails does to load fixtures and Diesel for migrations.
 * `KILL` also ends a connection whose client has not sent the whole file for `LOAD DATA LOCAL`. It used to stay until the client went on.
 * Transactions that insert the same key of a unique index at the same time wait for each other, as in MySQL: the second gets error 1062
