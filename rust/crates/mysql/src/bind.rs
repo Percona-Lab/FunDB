@@ -1,5 +1,6 @@
 //! Expressions of the syntax tree become typed ones.
 
+use crate::aggregates::{BitOp, Bits, Joined, Masks, Spread};
 use crate::compare::{Place, name_of};
 use crate::error::{error, operand_columns, unsupported};
 use crate::expr::{Arm, Build, Deps, Expr, Node, OUTER, Origin, PER_ROW, SUBQUERY};
@@ -17,6 +18,7 @@ use fundb_parser::{
 };
 use fundb_store::catalog::ColumnType;
 use fundb_store::{Arena, Kind, OwnedValue, Value, decimal};
+use std::sync::Arc;
 
 /// The comparison that an operator stands for, and whether it treats NULL as a value.
 fn comparison(op: Op) -> Option<(Cmp, bool)> {
@@ -646,9 +648,10 @@ impl Binder<'_> {
 
     /// VALUES(column) in ON DUPLICATE KEY UPDATE.
     fn new_value(&mut self, n: &ColumnName) -> Result<Expr> {
-        let (Some(source), Some((_, c))) = (self.new_row, self.place_of(n)) else {
+        let Some(source) = self.new_row else {
             return Err(unsupported("VALUES() at this place"));
         };
+        let c = self.target_column(n)? as u32;
         self.old_values += 1;
         let mut e = self.scope().take(source, c);
         e.t.not_null = false;
@@ -752,7 +755,10 @@ impl Binder<'_> {
                     values.push(r);
                 }
             }
-            if simple && of.len() == left.len() {
+            // A row with a NULL can still differ from all others by its other values.
+            let known = |e: &Expr| e.t.not_null;
+            let exact = left.len() == 1 || of.iter().chain(&values).all(known);
+            if simple && exact && of.len() == left.len() {
                 return Ok(SubqueryKind::Member { of, values });
             }
             let at = b.scopes.len() - 2;
@@ -808,6 +814,14 @@ impl Binder<'_> {
     }
 
     fn aggregate(&mut self, x: &AggregateFuncExpr) -> Result<Expr> {
+        let s = self.scope();
+        if s.global {
+            let text = format!(
+                "Expression #{} of ORDER BY contains aggregate function and applies to a UNION, EXCEPT or INTERSECT",
+                s.block.order.len() + 1
+            );
+            return Err(error(3028, text));
+        }
         // It belongs to the query that its columns are from.
         let mut depth = None;
         for a in &x.args {
@@ -838,12 +852,23 @@ impl Binder<'_> {
         self.scope().inside = true;
         let args = self.all(&x.args);
         self.scope().inside = false;
-        self.made_aggregate(&name, args?, x.distinct)
+        let args = args?;
+        if name == "group_concat" {
+            return self.group_concat(x, args);
+        }
+        if x.distinct && !matches!(&name[..], "count" | "sum" | "avg" | "min" | "max") {
+            let text = format!("You have an error in your SQL syntax; {name}() has no DISTINCT");
+            return Err(error(1064, text));
+        }
+        self.made_aggregate(&name, args, x.distinct)
     }
 
     pub fn made_aggregate(&mut self, name: &str, args: Vec<Expr>, distinct: bool) -> Result<Expr> {
+        if !matches!(name, "count" | "sum" | "avg" | "min" | "max") {
+            return self.other_aggregate(name, args);
+        }
         let many = args.len() != 1 && !(name == "count" && distinct);
-        if many || !matches!(name, "count" | "sum" | "avg" | "min" | "max") {
+        if many {
             return Err(unsupported(format!("the aggregate function {name}()")));
         }
         let of = Type {
@@ -870,12 +895,123 @@ impl Binder<'_> {
                     AggregateKind::Max
                 };
                 if of.is_list() {
-                    return Err(unsupported("MIN and MAX of ENUM and SET"));
+                    // They compare as texts here.
+                    let args = args.into_iter().map(|a| self.build.as_text(a)).collect();
+                    let t = Type {
+                        kind: Kind::String,
+                        width: Some(ColumnType::Char),
+                        ..of
+                    };
+                    return Ok(self.add_aggregate(kind, args, false, t));
                 }
                 Ok(self.add_aggregate(kind, args, false, of))
             }
             _ => self.sum(args, distinct, name == "avg"),
         }
+    }
+
+    /// Aggregates of bits and variances.
+    fn other_aggregate(&mut self, name: &str, mut args: Vec<Expr>) -> Result<Expr> {
+        let bits = match name {
+            "bit_and" => Some(BitOp::And),
+            "bit_or" => Some(BitOp::Or),
+            "bit_xor" => Some(BitOp::Xor),
+            _ => None,
+        };
+        if let (Some(op), Some(t)) = (bits, args.first().map(|a| a.t)) {
+            let hex = args[0].known().is_some_and(|v| v.scale == 1);
+            if t.kind == Kind::Bytes && !hex && t.width != Some(ColumnType::Bit) {
+                if t.length > 511 {
+                    let text = "Aggregate bitwise functions cannot accept arguments longer than \
+                                511 bytes; consider using the SUBSTRING() function";
+                    return Err(error(3514, text));
+                }
+                let length = t.length as usize;
+                let kind = AggregateKind::Own(Arc::new(Masks { op, length }));
+                let t = Type::of(Kind::Bytes).length(t.length).always();
+                return Ok(self.add_aggregate(kind, args, false, t));
+            }
+            let t = Type::of(Kind::Uint).always();
+            let args = args.into_iter().map(|a| functions::as_bits(&self.build, a));
+            let args = args.collect();
+            let kind = AggregateKind::Own(Arc::new(Bits(op)));
+            return Ok(self.add_aggregate(kind, args, false, t));
+        }
+        let spread = match name {
+            "std" | "stddev" | "stddev_pop" => Some((false, true)),
+            "stddev_samp" => Some((true, true)),
+            "var_pop" | "variance" => Some((false, false)),
+            "var_samp" => Some((true, false)),
+            _ => None,
+        };
+        if let (Some((sample, root)), Some(e)) = (spread, args.first()) {
+            let t = Type::of(Kind::Float);
+            let once = self.build.once(e);
+            args.extend([once, Expr::info(0)]);
+            let e = self.build.strict(t, as_number, args);
+            let kind = AggregateKind::Own(Arc::new(Spread { sample, root }));
+            return Ok(self.add_aggregate(kind, vec![e], false, t));
+        }
+        Err(unsupported(format!("the aggregate function {name}()")))
+    }
+
+    fn group_concat(&mut self, x: &AggregateFuncExpr, mut args: Vec<Expr>) -> Result<Expr> {
+        // The parser has the separator behind the other arguments.
+        let separator = args.pop().unwrap_or_else(Expr::null);
+        let Some(separator) = separator.value().map(|v| v.s.into()) else {
+            return Err(unsupported("a SEPARATOR that is not constant"));
+        };
+        let parts = args.len();
+        let mut order = vec![];
+        let mut descends = vec![];
+        for item in x.order.iter().flat_map(|o| &o.items) {
+            let e = match &item.expr {
+                Ast::Position(p) if p.p.is_none() => {
+                    let place = usize::try_from(p.n - 1).ok();
+                    place.and_then(|i| args.get(i)).cloned().ok_or_else(|| {
+                        let text = format!("Unknown column '{}' in 'order clause'", p.n);
+                        error(1054, text)
+                    })?
+                }
+                e => {
+                    self.scope().inside = true;
+                    let e = self.expr(e);
+                    self.scope().inside = false;
+                    e?
+                }
+            };
+            if e.deps == 0 {
+                continue; // it is the same for all rows
+            }
+            order.push(crate::compare::key(&self.build, &e));
+            descends.push(item.desc);
+        }
+        let mut t = functions::text_of(&args);
+        if !args.iter().any(|a| a.t.compares_as_text()) && t.kind == Kind::String {
+            t.collation = self.build.text;
+        }
+        if args.iter().all(|a| a.t.is_null()) {
+            t.kind = Kind::Bytes;
+        }
+        t.length = 1024;
+        t.width = Some(ColumnType::Text);
+        t.not_null = false;
+        let how = Joined {
+            parts,
+            descends: descends.into(),
+            distinct: x.distinct,
+            separator,
+            collation: t.collation,
+            binary: t.kind == Kind::Bytes,
+        };
+        if x.distinct {
+            args = args
+                .iter()
+                .map(|a| crate::compare::key(&self.build, a))
+                .collect();
+        }
+        args.extend(order);
+        Ok(self.add_aggregate(AggregateKind::Own(Arc::new(how)), args, false, t))
     }
 
     fn sum(&mut self, args: Vec<Expr>, distinct: bool, average: bool) -> Result<Expr> {
@@ -957,6 +1093,14 @@ impl Binder<'_> {
 
 /// The distance to the closest query that has a column in `n`.
 fn nearest(b: &Binder, n: NodeRef, depth: &mut Option<usize>) {
+    if let NodeRef::AggregateFuncExpr(x) = n {
+        // What belongs to a query further out is a value like others here.
+        let mut own = None;
+        x.args.iter().for_each(|a| nearest(b, a.into(), &mut own));
+        if own.is_some_and(|d| d > 0) {
+            return;
+        }
+    }
     if let NodeRef::ColumnName(c) = n
         && let Some(d) = b.depth_of(c)
     {

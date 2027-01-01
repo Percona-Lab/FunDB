@@ -113,6 +113,16 @@ impl Build {
         self.strict(t, characters, vec![e])
     }
 
+    /// Bytes as the text that they are in utf8mb4, which is an error if they are none.
+    pub fn must_be_text(&self, e: Expr) -> Expr {
+        let t = Type {
+            kind: Kind::String,
+            collation: self.text,
+            ..e.t
+        };
+        self.strict(t, must_be_text, vec![e])
+    }
+
     /// The first bytes of a value, with zeros after them if there are not so many.
     pub fn fixed_bytes(&self, e: Expr, n: u32) -> Expr {
         let t = Type {
@@ -282,6 +292,15 @@ fn characters<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Valu
     Ok(Value::NULL)
 }
 
+fn must_be_text<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    if std::str::from_utf8(a[0].s).is_ok() {
+        return Ok(Value::string(a[0].s));
+    }
+    let bytes = value::in_warning(&a[0]);
+    let text = format!("Cannot convert string '{bytes}' from binary to utf8mb4");
+    Err(error(3854, text))
+}
+
 fn fixed_text<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let (s, n) = (a[0].text(arena), a[1].n as usize);
     let end = (0..s.len()).filter(|&i| s[i] & 0xc0 != 0x80).nth(n);
@@ -386,10 +405,12 @@ fn date<'a>(cx: &mut Cx, c: &Column, v: &Value<'a>) -> Result<Value<'a>> {
             || m.no_zero_in_date && !zero && !m.invalid_dates && !datetime::is_real_date(d))
     });
     let Some((d, rest)) = parsed else {
-        conversion(
-            cx,
-            format!("Incorrect datetime value: '{}'", printable(v.s)),
-        )?;
+        if c.kind == ColumnType::Date {
+            truncated(cx, "date", v)?;
+        } else {
+            let text = format!("Incorrect datetime value: '{}'", printable(v.s));
+            conversion(cx, text)?;
+        }
         return Ok(Value::NULL);
     };
     let only_date = c.kind == ColumnType::Date;

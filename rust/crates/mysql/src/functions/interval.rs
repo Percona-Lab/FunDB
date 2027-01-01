@@ -1,6 +1,6 @@
 //! INTERVAL, EXTRACT and the difference of two times.
 
-use super::clock::{Moment, beyond, in_calendar, moment_of, overflow, seconds, timed};
+use super::clock::{beyond, has_date, in_calendar, overflow, seconds, timed};
 use super::date::{Called, DAY, SECOND, as_clock, as_time, day_of, real_time, usual_week};
 use super::encode::integer;
 use crate::error::unsupported;
@@ -359,14 +359,11 @@ fn time_with_day(cx: &mut Cx, v: &Value) -> Result<Option<([i64; 7], i64)>> {
             *v
         }
     };
-    if v.is_text() && trim(v.s).len() > 10 {
-        match moment_of(cx, &v)? {
-            Some(Moment::Date(us)) => {
-                return Ok(Some((datetime::fields(&datetime::from_micros(us, 6)), 1)));
-            }
-            Some(Moment::Time(us)) => return Ok(Some(hours(us))),
-            None => return Ok(None),
-        }
+    if v.is_text()
+        && has_date(v.s)
+        && let Some((d, _)) = datetime::parse_loose_datetime(v.s, 6, false)
+    {
+        return Ok(Some((datetime::fields(&d), 1)));
     }
     Ok(as_clock(cx, &v)?.map(|t| hours(t.as_int())))
 }

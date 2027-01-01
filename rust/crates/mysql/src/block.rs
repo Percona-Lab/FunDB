@@ -62,6 +62,11 @@ impl Binder<'_> {
         {
             return Ok(p.block);
         }
+        self.around(parts)
+    }
+
+    /// A query for the rows of others.
+    fn around(&mut self, parts: Vec<Part>) -> Result<Block> {
         let outer = parts.iter().flat_map(|p| p.block.outer.iter());
         let outer = outer.map(|o| crate::query::Outer {
             e: o.e.clone(),
@@ -83,6 +88,9 @@ impl Binder<'_> {
     }
 
     fn union(&mut self, x: &SetOprStmt) -> Result<Vec<Part>> {
+        if let Some(s) = one_select(x) {
+            return self.select(&s).map(one);
+        }
         let before = match &x.with {
             Some(w) => self.with(w)?,
             None => self.with.len(),
@@ -93,7 +101,7 @@ impl Binder<'_> {
         if x.order_by.is_none() && x.limit.is_none() {
             return Ok(parts);
         }
-        let block = self.whole(parts)?;
+        let block = self.around(parts)?;
         self.sorted(
             block,
             x.order_by.as_ref().map_or(&[], |o| &o.items),
@@ -126,7 +134,14 @@ impl Binder<'_> {
             return Err(unsupported("this form of UNION"));
         }
         let mut parts: Vec<Part> = vec![];
-        for s in &list.selects {
+        for (i, s) in list.selects.iter().enumerate() {
+            if let SetOprNode::Select(s) = s
+                && i + 1 < list.selects.len()
+                && !s.is_in_braces
+                && (s.order_by.is_some() || s.limit.is_some())
+            {
+                return Err(wrong_order());
+            }
             let p = self.union_part(s, parts.first())?;
             parts.push(p);
         }
@@ -314,8 +329,11 @@ impl Binder<'_> {
         // The texts of fields matter only for clauses that can repeat them.
         let plain = |i: &ByItem| matches!(bare(&i.expr), Ast::ColumnName(_) | Ast::Position(_));
         let texts = !order.iter().chain(group).all(plain);
-        for f in &x.fields.fields {
-            self.field(f, texts)?;
+        self.lost = None;
+        for (i, f) in x.fields.fields.iter().enumerate() {
+            if let Err(e) = self.field(f, texts) {
+                return Err(self.ahead(&x.fields.fields[i..]).unwrap_or(e));
+            }
         }
         self.scope().aliases = true;
         if x.group_by.as_ref().is_some_and(|g| g.rollup) {
@@ -368,7 +386,12 @@ impl Binder<'_> {
                 ));
             }
             let inner = self.scopes.len() > 1 && x.limit.is_none();
-            self.check_groups(x.group_by.is_some(), having, by_order, inner)?;
+            self.check_groups(
+                x.group_by.as_ref().map(|_| &group_texts[..]),
+                having,
+                by_order,
+                inner,
+            )?;
         }
         if one_row {
             let b = &mut self.scope().block;
@@ -411,6 +434,15 @@ impl Binder<'_> {
         Ok(())
     }
 
+    /// The error for a subquery that names a field of the list that comes later.
+    fn ahead(&self, rest: &[SelectField]) -> Option<fundb_engine::Error> {
+        let (name, depth) = self.lost.as_ref()?;
+        let is = |f: &SelectField| f.as_name.l().as_str() == name.to_lowercase();
+        let found = *depth >= self.scopes.len() && rest.iter().any(is);
+        let text = format!("Reference '{name}' not supported (forward reference in item list)");
+        found.then(|| error(1247, text))
+    }
+
     fn field(&mut self, f: &SelectField, texts: bool) -> Result<()> {
         let Some(e) = &f.expr else {
             let Some(w) = &f.wild_card else {
@@ -435,6 +467,7 @@ impl Binder<'_> {
                         column: c,
                         name: name.into(),
                         nested: false,
+                        item: None,
                     }],
                     aggregates: false,
                     windowed: false,
@@ -513,7 +546,7 @@ impl Binder<'_> {
 
     /// The text of an expression with the places of columns for their names, so that it does not
     /// matter how they are written. It is empty for what cannot be compared.
-    fn canonical(&self, e: &Ast) -> String {
+    pub fn canonical(&self, e: &Ast) -> String {
         let expr = bare(e).clone();
         let mut whole = parser::ParenthesesExpr { expr, pos: 0 };
         let mut same = true;
@@ -562,6 +595,37 @@ impl Block {
     }
 }
 
+/// ORDER BY and LIMIT behind a query in parentheses belong to it if it has no LIMIT.
+fn one_select(x: &SetOprStmt) -> Option<SelectStmt> {
+    let mut list = &x.select_list;
+    let s = loop {
+        match &list.selects[..] {
+            _ if list.with.is_some() || list.order_by.is_some() || list.limit.is_some() => {
+                return None;
+            }
+            [SetOprNode::Select(s)] => break s,
+            [SetOprNode::SetOprSelectList(l)] => list = l,
+            _ => return None,
+        }
+    };
+    let plain = s.kind == SelectStmtKind::Select && s.limit.is_none() && s.with.is_none();
+    plain.then(|| {
+        let mut s = (**s).clone();
+        s.order_by = x.order_by.clone().or(s.order_by);
+        (s.limit, s.with) = (x.limit.clone(), x.with.clone());
+        s
+    })
+}
+
+/// The error for ORDER BY or LIMIT before the next query of a UNION.
+fn wrong_order() -> fundb_engine::Error {
+    error(
+        1064,
+        "You have an error in your SQL syntax; check the manual that corresponds to your \
+         MySQL server version for the right syntax to use near 'union' at line 1",
+    )
+}
+
 fn one(block: Block) -> Vec<Part> {
     vec![block.into()]
 }
@@ -578,7 +642,7 @@ pub fn field_name(f: &SelectField) -> String {
         return c.name.name.o().as_str().into_owned();
     }
     let text = f.text.original();
-    let text = String::from_utf8_lossy(trim(text)).into_owned();
+    let text = String::from_utf8_lossy(trim(crate::text::without_comment(text))).into_owned();
     let mut text = &text[..];
     let mut e = e;
     // Literals keep their names in parentheses and after +.

@@ -170,6 +170,9 @@ impl Ddl<'_> {
             Counting::Counted
         };
         def.log_copy = LogCopy::Complete;
+        for ix in &mut def.indexes {
+            ix.state = IndexState::Public; // no row is missing in it
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         def.created = Moment(now.map_or(0, |d| d.as_secs() as i64 * 1_000_000));
         Ok(())

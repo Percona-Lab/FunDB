@@ -8,6 +8,7 @@ use crate::index::IndexShape;
 use crate::keys::{Keyspace, joined, put_value};
 use crate::row::Encoder;
 use crate::shape::Shape;
+use crate::statistics::Slot;
 use crate::tuple::Pack;
 use crate::value::Value;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ pub struct Table {
     pub end: Option<usize>,
     /// What the keys of all rows begin with.
     rows: Vec<u8>,
+    pub(crate) statistics: Slot,
 }
 
 /// A part of a table with keys of its own.
@@ -193,6 +195,7 @@ impl Table {
             start: time(RowTime::Start),
             end: time(RowTime::End),
             rows: crate::key!(ks, "r"),
+            statistics: Slot::default(),
             def,
         })
     }

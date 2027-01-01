@@ -404,6 +404,21 @@ pub fn clock_number(v: &Value) -> Value<'static> {
     Value::number_of(Kind::Decimal, v.scale, d)
 }
 
+/// Whether a text is a date and a time: at least twelve digits, digits with a T between them,
+/// or a space after the third number.
+fn has_date(s: &[u8]) -> bool {
+    let other = s.iter().position(|c| !c.is_ascii_digit());
+    match other.map_or((s.len(), b'.'), |at| (at, s[at])) {
+        (12.., b'.') | (6 | 8, b'T') => return true,
+        _ => {}
+    }
+    let Some(space) = s.iter().position(|&c| is_space(c)) else {
+        return false;
+    };
+    let numbers = s[..space].split(|c| !c.is_ascii_digit());
+    numbers.filter(|n| !n.is_empty()).count() == 3
+}
+
 /// Converts text like -101:59:30.5, 3 12:30, 1012 (ten minutes and twelve seconds) or a date and
 /// time, rounded to `scale` digits. The second result tells that nothing was left over and
 /// nothing had to be cut.
@@ -411,13 +426,19 @@ pub fn parse_clock(s: &[u8], scale: u8) -> Option<(Value<'static>, bool)> {
     let s = trim(s);
     let body = s.strip_prefix(b"-").unwrap_or(s);
     let negative = body.len() < s.len();
-    if !negative {
-        let dashes = s.iter().filter(|&&c| c == b'-').count();
-        if let Ok((d, rest)) = parse_time_text(s, scale)
-            && (s.len() > 12 || dashes >= 2)
-            && (dashes >= 2 || !s.contains(&b':'))
-        {
-            return Some((time_of_day(&d), trim(rest).is_empty()));
+    if s.len() >= 12 && has_date(s) {
+        let space = s.iter().position(|&c| is_space(c));
+        let time = space.map_or(&b""[..], |at| trim(&s[at..]));
+        if time.first().is_some_and(|c| !c.is_ascii_digit()) {
+            return None;
+        }
+        match parse_time_text(s, scale) {
+            Ok((d, rest)) | Err(Some((d, rest))) => {
+                return Some((time_of_day(&d), trim(rest).is_empty()));
+            }
+            // A wrong offset makes it no date.
+            Err(None) if time.iter().any(|c| matches!(c, b'+' | b'-')) => {}
+            Err(None) => return None,
         }
     }
     let digit = |i: usize| {

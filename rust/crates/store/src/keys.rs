@@ -563,6 +563,34 @@ pub(crate) fn text_of_key<'a>(
 pub struct Bound<'a> {
     pub value: Value<'a>,
     pub inclusive: bool,
+    /// The value is a text, and stands for all that begin with it.
+    pub begins: bool,
+}
+
+impl<'a> Bound<'a> {
+    pub fn new(value: Value<'a>, inclusive: bool) -> Bound<'a> {
+        Bound {
+            value,
+            inclusive,
+            begins: false,
+        }
+    }
+
+    /// Appends the value to a key. What a text begins with has no end.
+    fn put(&self, key: &mut Vec<u8>, cut: usize) {
+        if !self.begins {
+            return put_value(key, &self.value, cut);
+        }
+        put_value(key, &self.value, if cut > 0 { cut } else { usize::MAX });
+        key.pop();
+    }
+
+    /// Where it is among other limits on the same side.
+    pub fn place(&self) -> Vec<u8> {
+        let mut key = vec![];
+        self.put(&mut key, 0);
+        key
+    }
 }
 
 /// Returns the keys behind `prefix` whose first columns have the values `equal`, and whose next
@@ -583,13 +611,13 @@ pub fn scan_range(
     let mut r = KeyRange::below(&base);
     let with = |b: &Bound| {
         let mut key = base.clone();
-        put_value(&mut key, &b.value, cut);
+        b.put(&mut key, cut);
         key
     };
     // A value is followed by nothing, or by another element, whose first byte is below 0xff.
     if let Some(low) = low {
         r.begin = with(low);
-        if !low.inclusive && cut == 0 {
+        if !low.inclusive && cut == 0 && !low.begins {
             r.begin.push(0xff);
         }
     } else if high.is_some() {
@@ -597,7 +625,7 @@ pub fn scan_range(
     }
     if let Some(high) = high {
         r.end = with(high);
-        if high.inclusive || cut > 0 {
+        if high.inclusive || cut > 0 || high.begins {
             r.end.push(0xff);
         }
     }

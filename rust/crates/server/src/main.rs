@@ -64,6 +64,15 @@ struct Service {
     links: Mutex<HashMap<u32, Weak<Link>>>,
 }
 
+/// Forgets a connection when it ends, however it does.
+struct Left(Arc<Service>, u32);
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        self.0.links().remove(&self.1);
+    }
+}
+
 impl Service {
     fn links(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Weak<Link>>> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
@@ -90,8 +99,8 @@ impl Service {
             let (server, administrator) = (service.server.clone(), service.administrator.clone());
             let connection = Connection::new(server, administrator, link.clone(), id);
             // An error here is that of a client that has gone away.
+            let _left = Left(service.clone(), id);
             let _ = serve(link, service.config(), id, connection).await;
-            service.links().remove(&id);
         });
     }
 }

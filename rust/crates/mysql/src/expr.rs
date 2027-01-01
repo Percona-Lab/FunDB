@@ -3,6 +3,7 @@
 use crate::error::error;
 use crate::front::{Cx, Front, first};
 use crate::modes::Modes;
+use crate::query::SourceColumn;
 use crate::types::{Firm, Type, mixed};
 use crate::value::{self, check_number};
 use fundb_collate::Collation;
@@ -157,6 +158,20 @@ impl Expr {
         }
     }
 
+    /// Column `c` of source `s`.
+    pub fn column_of(s: u32, c: u32, column: &SourceColumn) -> Expr {
+        Expr {
+            t: column.t,
+            deps: 1 << s,
+            node: Node::Column(Column {
+                source: s,
+                column: c,
+                name: column.name.clone(),
+            }),
+            origin: Origin::Computed,
+        }
+    }
+
     pub fn literal(v: &Value) -> Expr {
         Expr {
             origin: Origin::Literal,
@@ -287,6 +302,29 @@ impl Expr {
             | Node::Subquery(_) => {}
         }
         f(self);
+    }
+
+    /// Finds out again what it needs, after something in it was changed. `subqueries` has that for
+    /// those of the block.
+    pub fn renew(&mut self, subqueries: &[Deps]) {
+        self.change(&mut |e| {
+            let mut all = 0;
+            e.children(&mut |x| all |= x.deps);
+            e.deps = match &e.node {
+                Node::Column(c) if c.source as usize <= MOST_SOURCES => 1 << c.source,
+                Node::Subquery(n) => subqueries.get(*n as usize).copied().unwrap_or(e.deps),
+                Node::Param(_)
+                | Node::Aggregate(_)
+                | Node::Windowed(_)
+                | Node::Const(_)
+                | Node::Column(_) => e.deps,
+                // What is held comes with the value of the `Let` around it.
+                Node::Held(_) => 0,
+                // A function that reads the session may be one that differs from row to row.
+                Node::Call(_) if e.deps & SESSION != 0 => all | e.deps & (SESSION | PER_ROW),
+                _ => all,
+            };
+        });
     }
 
     /// Calls `f` for it and everything in it.
