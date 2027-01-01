@@ -55,6 +55,11 @@ impl Account {
         self.most.load(Relaxed)
     }
 
+    /// The most bytes, or 0 if that is not limited.
+    pub fn limit(&self) -> i64 {
+        self.limit.load(Relaxed)
+    }
+
     pub fn set_limit(&self, limit: i64) {
         self.limit.store(limit, Relaxed);
     }

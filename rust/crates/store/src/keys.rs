@@ -11,6 +11,7 @@
 //! (ks, "m", "u", user, host)              account with its privileges
 //! (ks, "m", "d", name)                    compression dictionary
 //! (ks, "m", "g", SRID)                    spatial reference system
+//! (ks, "m", "o", name)                    global value of a system variable
 //! (ks, "m", "e")                          snapshots
 //! (ks, "m", "x", version, n)              which definitions have changed, see `schemas.rs`
 //! (ks, "m", "y")                          where that list begins
@@ -126,7 +127,7 @@ impl Keyspace {
         key!(self, "m", "v")
     }
 
-    /// Where the definitions of a kind are: "s", "t", "p", "n", "u", "d" or "g".
+    /// Where the definitions of a kind are: "s", "t", "p", "n", "u", "d", "g" or "o".
     pub fn definitions(&self, kind: &str) -> Vec<u8> {
         key!(self, "m", kind)
     }
@@ -164,6 +165,10 @@ impl Keyspace {
 
     pub fn spatial_system(&self, id: u32) -> Vec<u8> {
         key!(self, "m", "g", id as i64)
+    }
+
+    pub fn setting(&self, name: &str) -> Vec<u8> {
+        key!(self, "m", "o", name)
     }
 
     /// Where the list of changed definitions is.

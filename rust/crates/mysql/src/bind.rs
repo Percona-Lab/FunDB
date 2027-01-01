@@ -98,6 +98,11 @@ impl Binder<'_> {
     }
 
     fn bind(&mut self, e: &Ast) -> Result<Expr> {
+        if self.indexed
+            && let Some(e) = self.stored_value(e)?
+        {
+            return Ok(e);
+        }
         match e {
             Ast::Parentheses(x) => self.expr(&x.expr),
             Ast::ColumnName(x) => self.column(&x.name),
@@ -502,14 +507,15 @@ impl Binder<'_> {
         let name = x.name.as_str();
         if x.is_system {
             self.volatile = true;
-            let v = self
-                .variables
-                .system(&name.to_ascii_lowercase(), x.is_global)?;
-            let mut e = Expr::constant(&v.get());
-            if v.kind == Kind::String {
-                e.t.length = e.t.length.max(1);
-            }
-            return Ok(e);
+            let name = name.to_ascii_lowercase();
+            let v = match x.explicit_scope && !x.is_global {
+                true => self.variables.of_session(&name)?,
+                false => self.variables.system(&name, x.is_global)?,
+            };
+            return Ok(Expr {
+                t: self.variables.system_type(&name, &v.get()),
+                ..Expr::constant(&v.get())
+            });
         }
         let name = name.to_lowercase();
         if let Some(v) = &x.value {
