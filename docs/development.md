@@ -92,6 +92,7 @@ internal/sql        everything about SQL
 internal/store      everything about keys and transactions
 internal/memory     what the process uses and may use of the memory
 internal/sizing     divides a machine between FoundationDB and FunDB
+internal/release    the version of FunDB
 internal/fdb        FoundationDB's C library for Go
 internal/export     files of exports: formats, compression, S3
 internal/js         JavaScript: QuickJS in WebAssembly, knows nothing of SQL
@@ -408,7 +409,10 @@ this version, so measure a [small server](operations.md#small-servers) again.
 | `packaging/test.sh` | installs the packages on Debian 12 and 13, Ubuntu 22.04 and 24.04 and Rocky Linux 9, each in a container with systemd: set up, use, upgrade, remove, purge, install again |
 | `packaging/publish.sh` | says what it would publish; with `-publish` it does |
 
-A release: raise `ownVersion` in `internal/sql/compat.go`, merge, then `packaging/publish.sh -publish` in a clean checkout of `main`. It uploads the
+A version is the year, the month, and the number of the release within that month, without leading zeros: `27.1.5` is the fifth release of January 2027, and `27.2.1` the first of
+February. It tells how old a server is, not how much has changed; for that there is the [changelog](../CHANGELOG.md). Programs built between two releases have the version of the last one, and `fundb -version` adds the commit.
+
+A release: set `Version` in `internal/release/release.go` and the examples in [compatibility.md](compatibility.md), give the changes in the [changelog](../CHANGELOG.md) that have no version yet this one, merge, then `packaging/publish.sh -publish` in a clean checkout of `main`. It uploads the
 programs of FoundationDB if that has not been done for its commit yet, because GitHub's machines are too small to compile them, and sets the tag. The [workflow](../.github/workflows/release.yml)
 then builds, tests and publishes packages and image. Started by hand, it publishes nothing.
 

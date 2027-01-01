@@ -9,6 +9,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/charset"
 
+	"github.com/Percona-Lab/FunDB/internal/release"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
@@ -20,7 +21,7 @@ import (
 // compatMode is the setting for it.
 const compatMode = "fundb_compatibility"
 
-const ownVersion = "FunDB-0.1.0"
+const ownVersion = "FunDB-" + release.Version
 
 // versions are what FunDB reports as its version: that of the server with which
 // its behaviour was compared, which tells clients what they can rely on.

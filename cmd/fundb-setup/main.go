@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Percona-Lab/FunDB/internal/memory"
+	"github.com/Percona-Lab/FunDB/internal/release"
 	"github.com/Percona-Lab/FunDB/internal/sizing"
 )
 
@@ -68,6 +69,10 @@ func run() error {
 	if command == "" {
 		if len(os.Args) > 1 && (os.Args[1] == "-h" || os.Args[1] == "-help" || os.Args[1] == "--help") {
 			f.Usage()
+			return nil
+		}
+		if len(os.Args) > 1 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
+			fmt.Println(release.Describe("fundb-setup"))
 			return nil
 		}
 		f.Usage()

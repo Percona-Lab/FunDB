@@ -1952,6 +1952,9 @@ What to know:
 
 ## Upgrades
 
+**Versions** are the year, the month, and the number of the release in that month: `27.1.5` is the fifth release of January 2027. `fundb -version` prints it, for a build from the source with its commit. A running server has it at the
+end of `VERSION()`, in its log and in the metric `fundb_info`.
+
 **FunDB.** Replace the program, or install the new packages, and restart one server after another. Applications see broken connections, as with any restart. Read the
 [list of incompatible changes](../CHANGELOG.md#incompatible-changes) first: as long as FunDB is experimental, older servers may not understand what newer ones store, and a new version may need data to be loaded again. Do not change
 table definitions while old and new servers run together, and take the first [snapshot](#snapshots-and-branches) only when all servers know snapshots: an older one would not save old values.

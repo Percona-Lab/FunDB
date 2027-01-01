@@ -1,4 +1,4 @@
-# Makes a release from a tag such as v0.1.0: .deb, .rpm, .tar.gz and a container image. packaging/publish.sh
+# Makes a release from a tag such as v27.1.1: .deb, .rpm, .tar.gz and a container image. packaging/publish.sh
 # sets the tag. Started by hand, it only builds and tests, and publishes nothing.
 name: release
 on:
@@ -25,7 +25,7 @@ jobs:
           go-version-file: go.mod
       - name: The tag is the version of the source
         if: github.ref_type == 'tag'
-        run: grep -qx "const ownVersion = \"FunDB-${GITHUB_REF_NAME#v}\"" internal/sql/compat.go
+        run: grep -qx "const Version = \"${GITHUB_REF_NAME#v}\"" internal/release/release.go
       - name: Programs of FoundationDB, which packaging/publish.sh has published for this commit
         run: |
           commit=$(git rev-parse HEAD:third_party/foundationdb)

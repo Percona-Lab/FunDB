@@ -17,7 +17,7 @@ MOST_GLIBC=2.34 # of Debian 12, Ubuntu 22.04, RHEL 9 and later
 [ $# -gt 0 ] || set -- packages image
 
 export VERSION ARCH FDB_VERSION FDB_COMMIT STAGE=$OUT/stage
-VERSION=$(sed -n 's/^const ownVersion = "FunDB-\(.*\)"$/\1/p' internal/sql/compat.go)
+VERSION=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/release/release.go)
 ARCH=$(go env GOARCH)
 said=$(LD_LIBRARY_PATH=$FDB_DIST/lib "$FDB_DIST/bin/fdbserver" --version)
 FDB_VERSION=$(sed -n 's/^FoundationDB .*(v\(.*\))$/\1/p' <<< "$said")

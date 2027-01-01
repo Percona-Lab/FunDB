@@ -24,6 +24,7 @@ import (
 	"github.com/Percona-Lab/FunDB/internal/agents"
 	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/memory"
+	"github.com/Percona-Lab/FunDB/internal/release"
 	fundb "github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/sizing"
 	"github.com/Percona-Lab/FunDB/internal/store"
@@ -69,6 +70,7 @@ func run() error {
 	slow := flag.Duration("slow-log", 0, "log statements that take longer than this, such as 500ms; the same as SET GLOBAL slow_query_log = ON and long_query_time (default off)")
 	events := flag.Bool("events", true, "execute the events of the keyspace along with the other servers that do so, if event_scheduler is ON")
 	txnLimit := flag.Int64("transaction-memory", 0, "bytes of memory that the changes of one transaction may need (default: half of -memory)")
+	version := flag.Bool("version", false, "print the version of FunDB and end")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb [flags]\n\nThe first server of a keyspace creates the account -user@'%%' with the password in the\nenvironment variable FUNDB_PASSWORD. Later it is changed with ALTER USER.\nAll about the flags: https://github.com/Percona-Lab/FunDB/blob/main/docs/operations.md\n\n")
 		own := flag.NewFlagSet("", flag.ContinueOnError)
@@ -80,6 +82,10 @@ func run() error {
 		own.PrintDefaults()
 	}
 	flag.Parse()
+	if *version {
+		fmt.Println(release.Describe("FunDB"))
+		return nil
+	}
 
 	if *limit == 0 {
 		total, available := memory.Machine()

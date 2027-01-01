@@ -10,13 +10,13 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Percona-Lab/FunDB/internal/agents"
+	"github.com/Percona-Lab/FunDB/internal/release"
 )
 
 func main() {
@@ -26,18 +26,19 @@ func main() {
 	secure := flag.String("tls", "preferred", "true: only with TLS and a certificate that this machine trusts; skip-verify: only with TLS; preferred: with TLS if the server has it; false")
 	writes := flag.Bool("allow-writes", false, "offer the tool execute, which changes data")
 	timeout := flag.Duration("timeout", 30*time.Second, "ends statements that take longer")
+	version := flag.Bool("version", false, "print the version and end")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: fundb-mcp [flags]\n\nAn MCP server for AI agents, on standard input and output.\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	version := "dev"
-	if b, ok := debug.ReadBuildInfo(); ok && b.Main.Version != "" && b.Main.Version != "(devel)" {
-		version = b.Main.Version
+	if *version {
+		fmt.Println(release.Describe("fundb-mcp"))
+		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	s := agents.New(agents.Options{Address: *address, TLS: *secure, User: *user, Password: os.Getenv("FUNDB_PASSWORD"), Database: *database, Writes: *writes, Timeout: *timeout, Version: version,
+	s := agents.New(agents.Options{Address: *address, TLS: *secure, User: *user, Password: os.Getenv("FUNDB_PASSWORD"), Database: *database, Writes: *writes, Timeout: *timeout, Version: release.Version,
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", *address)
 		}})

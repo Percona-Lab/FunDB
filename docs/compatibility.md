@@ -4,9 +4,11 @@ MySQL 9.7, MySQL 8.0 and MariaDB differ in what they report, allow and return. A
 
 | Mode | Follows | Reports as its version |
 |---|---|---|
-| `mysql9.7`, the default | MySQL 9.7.4 | `9.7.4-FunDB-0.1.0` |
-| `mysql8.0` | MySQL 8.0.46 | `8.0.46-FunDB-0.1.0` |
-| `mariadb` | MariaDB 13.1.2 | `13.1.2-MariaDB-FunDB-0.1.0` |
+| `mysql9.7`, the default | MySQL 9.7.4 | `9.7.4-FunDB-27.1.1` |
+| `mysql8.0` | MySQL 8.0.46 | `8.0.46-FunDB-27.1.1` |
+| `mariadb` | MariaDB 13.1.2 | `13.1.2-MariaDB-FunDB-27.1.1` |
+
+The last three numbers are the [version of FunDB](operations.md#upgrades): year, month, and the number of the release in that month.
 
 ```sql
 SET GLOBAL fundb_compatibility = 'mariadb';                         -- this instance

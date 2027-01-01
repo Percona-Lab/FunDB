@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 FDB_DIST=${FDB_DIST:-build/fdb/dist}
-VERSION=$(sed -n 's/^const ownVersion = "FunDB-\(.*\)"$/\1/p' internal/sql/compat.go)
+VERSION=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/release/release.go)
 COMMIT=$(git rev-parse HEAD:third_party/foundationdb)
 RELEASE=foundationdb-${COMMIT:0:12} ARCH=$(go env GOARCH)
 FILE=$RELEASE-linux-$ARCH.tar.gz
@@ -21,8 +21,12 @@ run() { if [ "${GO:-}" ]; then echo "+ $*"; "$@"; else echo "would run: $*"; fi;
 [ -z "$(git status --porcelain)" ] || { echo "there are changes that are not committed" >&2; exit 1; }
 git fetch -q origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "this is not the main branch as it is on GitHub" >&2; exit 1; }
+case $VERSION in
+  "$(date -u +%-y.%-m)".*) ;;
+  *) echo "$VERSION is not a version of this month, $(date -u +%-y.%-m); change Version in internal/release/release.go" >&2; exit 1 ;;
+esac
 if git ls-remote --exit-code origin "refs/tags/v$VERSION" > /dev/null; then
-  echo "v$VERSION is published; raise ownVersion in internal/sql/compat.go" >&2
+  echo "v$VERSION is published; raise Version in internal/release/release.go" >&2
   exit 1
 fi
 if ! gh release view "$RELEASE" --json assets -q '.assets[].name' 2> /dev/null | grep -qx "$FILE"; then
