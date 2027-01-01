@@ -76,7 +76,7 @@ impl Kept {
     }
 
     fn add(&mut self, run: &mut Run<'_>, n: &HashJoin, chunk: &Chunk) -> Result<()> {
-        let first_only = matches!(n.kind, JoinKind::Semi | JoinKind::Anti) && n.on.is_empty();
+        let first_only = !matches!(n.kind, JoinKind::Inner | JoinKind::Left) && n.on.is_empty();
         let mut key = vec![];
         let mut rows = run.cx.list();
         for &i in &chunk.selection {

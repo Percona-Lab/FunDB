@@ -447,6 +447,12 @@ impl Block {
         }
     }
 
+    /// Finds out again what its expressions need, after something about its subqueries changed.
+    pub fn renew(&mut self) {
+        let deps: Vec<Deps> = self.subqueries.iter().map(|q| q.deps).collect();
+        self.each_own(&mut |e| e.renew(&deps));
+    }
+
     /// Changes leaves in all its expressions.
     pub fn change(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         for q in &mut self.subqueries {

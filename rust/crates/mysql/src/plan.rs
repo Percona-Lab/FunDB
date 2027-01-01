@@ -1003,6 +1003,7 @@ impl Planner<'_> {
         let kind = match source.stands.as_ref().map(|s| &s.role) {
             Some(Role::Exists) => JoinKind::Semi,
             Some(Role::Missing) => JoinKind::Anti,
+            Some(Role::Value(..)) => JoinKind::First,
             _ if source.left => JoinKind::Left,
             _ => JoinKind::Inner,
         };
@@ -1061,7 +1062,7 @@ impl Planner<'_> {
         let (left, right) = (stage.finish(), right.finish());
         let leaves = reads.iter().map(|c| Leaf::Column(n as u32, *c)).collect();
         let (mut take, mut layout) = moved(&right.layout, &leaves, left.width)?;
-        if kind == JoinKind::Left {
+        if matches!(kind, JoinKind::Left | JoinKind::First) {
             // What is the same in all rows of the right side is missing with them.
             for (l, o) in &right.layout.at {
                 if leaves.contains(l) && !matches!(o, Operand::Reg(_)) {

@@ -362,7 +362,11 @@ impl<'e> Optimizer<'e> {
         conditions: &[(usize, &'e Expr)],
     ) -> Vec<(Path<'e>, f64)> {
         let with_cost = |p: Path<'e>, f: &Facts| {
-            let cost = self.read(n, f, &p, self.found(n, f, &p));
+            let mut cost = self.read(n, f, &p, self.found(n, f, &p));
+            if p.index.is_some() && !p.is_narrow() {
+                // The order of the rows is what people expect, unless another is really faster.
+                cost += (self.costs.trip + cost) / 20.0;
+            }
             (p, cost)
         };
         let all = paths(n as u32, t, conditions, 0).into_iter();

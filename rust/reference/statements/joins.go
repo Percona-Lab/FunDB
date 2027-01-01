@@ -112,6 +112,9 @@ func (j *joins) where(of []string, depth int) string {
 	if n := len(l) - 1; n > 0 && j.IntN(7) == 0 {
 		return fmt.Sprintf("((%s AND %s) OR (%s AND %s))", l[n], all(l[:n]), l[n], j.test(of))
 	}
+	if n := len(l) - 1; n > 0 && j.IntN(4) == 0 {
+		l = append(l[:n-1], fmt.Sprintf("(%s OR %s)", l[n-1], l[n]))
+	}
 	return all(l)
 }
 
