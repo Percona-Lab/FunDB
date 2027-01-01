@@ -109,7 +109,9 @@ async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str
         "the first quarter",
         x.between(0, None, Some(&quarter)),
         0.25,
-        1.35,
+        // FoundationDB only guesses where the 16 places of a sample are: 2 more or less of them can
+        // be in the first quarter.
+        if factor > 2.0 { 2.0 } else { 1.35 },
     );
     near("the others", x.between(0, Some(&quarter), None), 0.75, 1.35);
     assert!(Arc::ptr_eq(&x, &db.known_statistics(t).unwrap()));
@@ -117,10 +119,22 @@ async fn check_statistics(name: &str, rows: usize, factor: f64, partitions: &str
     // Once the table has changed much, others come.
     insert(&mut s, rows, rows * 2).await;
     assert!(x.is_stale() || t.parts.len() > 4);
-    assert_eq!(statistics(&db).await.rows, 2.0 * n);
+    // The server can have taken them by itself while rows came. Then they hold although they miss
+    // the rows that came after that, but not more than `statistics` allows.
+    let now = statistics(&db).await.rows;
+    assert!(
+        now <= 2.0 * n && 2.0 * n - now <= 200.0 + now / 2.0,
+        "{now} rows"
+    );
     assert!(x.is_stale());
+    s.begin().await.unwrap();
+    let stored = s.txn().await.unwrap().count(t, None).await.unwrap();
+    let found = s.rows("SELECT id FROM t").await.len();
+    s.commit().await.unwrap();
+    assert_eq!((stored, found), (Some(2 * rows as i64), 2 * rows));
     db.forget_statistics(t);
     assert!(db.known_statistics(t).is_none());
+    assert_eq!(statistics(&db).await.rows, 2.0 * n);
 }
 
 #[tokio::test(flavor = "multi_thread")]

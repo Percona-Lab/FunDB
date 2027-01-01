@@ -166,7 +166,7 @@ type packed struct{ from, to, unpacked float64 }
 
 func packing(t *testing.T) (p packed) {
 	t.Helper()
-	for _, url := range metrics {
+	for _, url := range metricsAt {
 		for _, line := range strings.Split(page(t, url), "\n") {
 			name, text, _ := strings.Cut(line, " ")
 			v, _ := strconv.ParseFloat(text, 64)

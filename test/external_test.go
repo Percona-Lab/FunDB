@@ -33,6 +33,12 @@ import (
 // tests can run, those that look inside. README.md has what the program has to offer.
 var external = os.Getenv("FUNDB_SERVER")
 
+// metrics returns those of the server at addr.
+func metrics(t *testing.T) string {
+	t.Helper()
+	return page(t, metricsAt[0])
+}
+
 // inside skips a test that needs to look inside the server.
 func inside(t *testing.T) {
 	t.Helper()

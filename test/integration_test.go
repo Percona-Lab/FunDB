@@ -30,7 +30,7 @@ var (
 	addr2    string // another server for the same data
 	keyspace = fmt.Sprintf("test-%d", time.Now().UnixNano())
 	db       *instance // at addr
-	metrics  [2]string // URLs of both
+	metricsAt [2]string // URLs of both
 )
 
 func TestMain(m *testing.M) {
@@ -64,7 +64,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	addr, addr2, db = one.addr, two.addr, one.db
-	metrics = [2]string{one.metrics + "/metrics", two.metrics + "/metrics"}
+	metricsAt = [2]string{one.metrics + "/metrics", two.metrics + "/metrics"}
 	if fdb.EarlyPast {
 		c, err := sql.Open("mysql", "root:secret@tcp("+addr+")/")
 		must(err)
