@@ -87,6 +87,13 @@ impl Account {
         Ok(())
     }
 
+    /// Whether less than half is in use, here and in the accounts above.
+    pub fn has_room(&self) -> bool {
+        let limit = self.limit();
+        (limit <= 0 || self.used() < limit / 2)
+            && self.above.as_ref().is_none_or(|a| a.has_room())
+    }
+
     /// Gives `n` bytes back.
     pub fn give(&self, n: i64) {
         self.used.fetch_sub(n, Relaxed);

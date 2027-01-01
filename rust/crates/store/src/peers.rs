@@ -81,6 +81,8 @@ struct Way {
     line: tokio::sync::Mutex<()>,
     /// It could not be reached. This is tried again from time to time.
     down: AtomicBool,
+    /// See `Peers::lost`.
+    lost: Arc<AtomicU64>,
 }
 
 impl Way {
@@ -99,12 +101,18 @@ impl Way {
         if self.down.load(Relaxed) {
             return None;
         }
+        if locked(&self.conn).is_some() {
+            self.lost.fetch_add(1, Relaxed); // it has ended
+        }
         self.try_to_connect(own).await
     }
 
     async fn try_to_connect(&self, own: u64) -> Option<Arc<Conn>> {
         let way = Conn::connect(&self.address, &self.token, own);
         let conn = timeout(PATIENCE, way).await.ok().and_then(|c| c.ok());
+        if conn.is_none() && !self.down.swap(true, Relaxed) {
+            self.lost.fetch_add(1, Relaxed);
+        }
         self.down.store(conn.is_none(), Relaxed);
         locked(&self.conn).clone_from(&conn);
         conn
@@ -149,6 +157,7 @@ pub struct Peers {
     pub(crate) visitors: Mutex<Vec<(u64, Stop)>>,
     /// How long it takes to look for a circle, in microseconds on average.
     looks: AtomicU64,
+    lost: Arc<AtomicU64>,
     left: Stop,
 }
 
@@ -167,6 +176,7 @@ impl Database {
             guests: Mutex::default(),
             visitors: Mutex::default(),
             looks: AtomicU64::new(0),
+            lost: Arc::default(),
             left: Stop::default(),
         });
         peers.renew().await?;
@@ -226,6 +236,12 @@ impl Peers {
     /// How many servers share their locks.
     pub fn count(&self) -> usize {
         self.members().len()
+    }
+
+    /// How often this server has lost another one. For a moment the two can disagree about who has
+    /// a lock then, so that somebody fails without need.
+    pub fn lost(&self) -> u64 {
+        self.lost.load(Relaxed)
     }
 
     /// Stops at once without a word to the others, as if the server was gone.
@@ -313,6 +329,9 @@ impl Peers {
             }
             visitors.retain(|v| v.0 != m.id);
         }
+        let gone = |m: &&Member| m.id != self.id && !found.contains_key(&m.id);
+        let gone = members.iter().filter(gone).count();
+        self.lost.fetch_add(gone as u64, Relaxed);
         let mut list = vec![Member {
             id: self.id,
             way: None,
@@ -330,6 +349,7 @@ impl Peers {
                     conn: Mutex::new(conn),
                     line: tokio::sync::Mutex::default(),
                     down: AtomicBool::new(down),
+                    lost: self.lost.clone(),
                 }),
             });
         }

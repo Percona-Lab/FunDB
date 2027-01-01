@@ -625,7 +625,7 @@ async fn change(db: &Database, r: &mut Random, world: &World) -> &'static str {
             };
             let other = tokio::spawn(other.run(db.beside(None)));
             fine(plan.clone().run(server).await, "");
-            other.await.unwrap().unwrap();
+            fine(other.await.unwrap(), "");
             "two"
         }
         _ => match fine(plan.clone().run(server).await, "") {

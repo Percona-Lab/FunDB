@@ -15,7 +15,7 @@ use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task,
 use crate::stats::waited::Waited;
 use crate::stats::{About, Counter, One, Slot, Stats, shown};
 use crate::variables::{Change, Globals, Reach, Vars};
-use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
+use fundb_engine::{Account, Charge, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
 use fundb_store::ddl::Requester;
 use fundb_store::waits::{Wait, during, waited_for};
@@ -223,6 +223,9 @@ struct Facts {
 /// an arena before its chunk is complete.
 const ARENA: usize = 1 << 30;
 
+/// That of FoundationDB for a version that it has forgotten.
+const TOO_OLD: i32 = 1007;
+
 /// How much of a result is collected before it is sent.
 const FULL: usize = 16 << 10;
 
@@ -353,6 +356,10 @@ async fn drive(
         return Ok(0);
     };
     let (mut rows, mut confirmed) = (0, run.txn.is_none());
+    // If it has only the five seconds of FoundationDB, these are for reading: the client gets the
+    // rows later, as long as there is room for them.
+    let hurries = run.txn.as_ref().is_some_and(|t| !t.lasts());
+    let mut kept = Charge::new(&run.account);
     while let Some(mut c) = step.next(run).await? {
         if let Err(e) = run.pause().await {
             if run.txn.is_some() || run.cx.cut {
@@ -390,6 +397,9 @@ async fn drive(
         c.check()?;
         c.recycle(run.pool);
         if sink.waiting() >= FULL {
+            if hurries && run.account.has_room() && kept.set(sink.waiting()).is_ok() {
+                continue;
+            }
             // What was sent cannot be taken back, so the definitions have to be right.
             if !confirmed && !Arc::ptr_eq(&run.txn()?.catalog().await?, catalog) {
                 return Err(Failure::DefinitionChanged.into());
@@ -399,6 +409,7 @@ async fn drive(
             let sent = during(Wait::Client, sink.flush()).await;
             slot.sending.store(false, Relaxed);
             sent?;
+            kept.set(0)?;
         }
     }
     Ok(rows)
@@ -1235,6 +1246,7 @@ impl Session {
                 }
                 plan_made = deep(&mut plan);
             }
+            let mut late = false;
             let left = match plan_made {
                 Err(e) => match (&mut txn, &mut running) {
                     (Some(t), Some(r)) => leave::<Ran>(t, r, Err(e)).await.map(|_| ()),
@@ -1267,6 +1279,7 @@ impl Session {
                         slot: &self.slot,
                     };
                     let done = attempt.run(txn.as_deref_mut(), sink.as_mut()).await;
+                    late = matches!(&done, Err(Error::Store(f)) if f.code() == Some(TOO_OLD));
                     let left = match (&mut txn, &mut running) {
                         (Some(t), Some(r)) => leave(t, r, done).await,
                         _ => done.map(|d| Some(d.value)),
@@ -1312,7 +1325,10 @@ impl Session {
             match left {
                 Ok(()) => {
                     if !answer.take_back() {
-                        break Err::<(), _>(Failure::DefinitionChanged.into());
+                        break Err::<(), _>(match late {
+                            true => crate::error::too_late(),
+                            false => Failure::DefinitionChanged.into(),
+                        });
                     }
                     numbers.again();
                     self.facts.retries += 1;

@@ -166,7 +166,7 @@ impl Txn {
     }
 
     /// Whether it can go on for longer than FoundationDB allows.
-    pub(crate) fn lasts(&self) -> bool {
+    pub fn lasts(&self) -> bool {
         self.settings.long && self.tr.is_kept()
     }
 

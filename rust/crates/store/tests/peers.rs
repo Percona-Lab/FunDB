@@ -129,7 +129,8 @@ async fn all_wait_for_each_other() {
                         };
                         if let Err(e) = done.await {
                             // There is no circle if all servers agree who has which lock.
-                            assert!(of == 2 || !matches!(e, Failure::Deadlock), "{i} {j}");
+                            let agree = servers.0.iter().all(|(_, p)| p.lost() == 0);
+                            assert!(!agree || !matches!(e, Failure::Deadlock), "{i} {j}");
                             assert_eq!(error_text(&e), "1213");
                             s.rollback();
                             failed += 1;

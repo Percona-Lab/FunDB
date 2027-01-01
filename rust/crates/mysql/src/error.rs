@@ -27,6 +27,15 @@ pub fn error(code: u32, text: impl Into<Box<str>>) -> Error {
     Error::raised(code, text)
 }
 
+/// A client has taken some rows and was too slow for the others.
+pub fn too_late() -> Error {
+    error(
+        3024,
+        "Query execution was interrupted: the client took too long for the rows. FoundationDB \
+         keeps what a statement reads for 5 seconds; fundb_long_transactions = ON allows more",
+    )
+}
+
 /// What is not ported yet, or what FunDB does not have at all.
 pub fn unsupported(what: impl AsRef<str>) -> Error {
     error(
