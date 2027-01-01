@@ -1,5 +1,6 @@
 //! Functions that choose between their arguments, and those about the session.
 
+use super::number::as_real;
 use super::{Entry, MANY, Returns, entry, special};
 use crate::compare::Place;
 use crate::error::error;
@@ -10,6 +11,7 @@ use crate::value::bits;
 use fundb_engine::{Cmp, Result};
 use fundb_store::catalog::ColumnType;
 use fundb_store::{Arena, Kind, Value};
+use std::time::Duration;
 
 const NAME: Type = Type::of(Kind::String).length(64);
 const NUMBER: Type = Type::of(Kind::Int).always();
@@ -73,8 +75,9 @@ pub const TABLE: &[Entry] = &[
             b.session(ID.nullable(), set_insert_id, args, PER_ROW)
         })
     }),
-    special("sleep", 1, 1, |_, _| {
-        Err(crate::error::unsupported("the function sleep()"))
+    special("sleep", 1, 1, |b, mut args| {
+        let time = b.as_number(args.remove(0), false);
+        Ok(b.session(NUMBER, sleep, vec![time], PER_ROW))
     }),
 ];
 
@@ -198,6 +201,18 @@ fn user<'a>(cx: &mut Cx, arena: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>>
 fn current_user<'a>(cx: &mut Cx, arena: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>> {
     let name = format!("{}@%", cx.front::<Front>()?.shared().user);
     Ok(Value::string(arena.copy(name.as_bytes())?))
+}
+
+/// The statement waits when this chunk of rows is done.
+fn sleep<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let time = as_real(&a[0], arena);
+    if a[0].is_null() || time < 0.0 {
+        return Err(error(1210, "Incorrect arguments to sleep."));
+    }
+    if !cx.cut {
+        cx.pause += Duration::from_secs_f64(time.min(1e9));
+    }
+    Ok(Value::int(cx.cut as i64))
 }
 
 fn last_insert_id<'a>(cx: &mut Cx, _: &'a Arena, _: &[Value<'a>]) -> Result<Value<'a>> {

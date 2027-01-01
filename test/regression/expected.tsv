@@ -4368,6 +4368,7 @@ parallel	TestXATransfers/OPTIMISTIC	1	1
 parallel	TestXATransfers/PESSIMISTIC	1	1
 parallel	TestXAWatched	1	1
 parallel	completed	1	1
+random	same as MySQL	1	1
 server	no panics	1	1
 server	still runs	1	1
 ssb	Star Schema Benchmark	1	1

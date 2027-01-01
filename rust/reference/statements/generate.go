@@ -268,7 +268,13 @@ var statements = []kind{
 		g.tables = []string{"a", "b"}
 		defer func() { g.tables = nil }()
 		on := g.pick("a.i=b.i", "a.v=b.v", "a.id=b.id", "a.y=b.y", "a.n=b.i", "a.v=b.vv", "a.dt=b.dt", "a.bu=b.id", "a.e=b.e", "a.id=b.ti", "a.i=b.i AND a.ti=b.ti", "a.v=b.v AND b.i>1", "a.id<b.ti", g.truth(1))
-		return fmt.Sprintf("SELECT a.id, b.id, %s FROM a1 a %s b1 b ON %s%s", g.any(1), g.pick("JOIN", "LEFT JOIN", "RIGHT JOIN", "JOIN"), on, g.where())
+		first := "a1 a"
+		if on == "a.v=b.vv" {
+			// MySQL looks up values in the index of v by its own collation, in which spaces at the
+			// end count, and misses rows that are equal by the one of the comparison.
+			first += " IGNORE INDEX (v)"
+		}
+		return fmt.Sprintf("SELECT a.id, b.id, %s FROM %s %s b1 b ON %s%s", g.any(1), first, g.pick("JOIN", "LEFT JOIN", "RIGHT JOIN", "JOIN"), on, g.where())
 	}, false},
 	{"group", func(g *generator) string {
 		g.tables = nil
@@ -364,4 +370,6 @@ var statements = []kind{
 			" ON DUPLICATE KEY UPDATE n=(SELECT MAX(n) FROM b1 WHERE i=i1.k), v='dup'")
 		return fmt.Sprintf("INSERT %sINTO i1 (id, k, v, n) VALUES %s%s", g.pick("", "", map[bool]string{true: "IGNORE ", false: ""}[after == ""]), strings.Join(rows, ", "), after)
 	}, true},
+	{"joins", func(g *generator) string { return (&joins{generator: g}).query() }, false},
+	{"joins change", func(g *generator) string { return (&joins{generator: g}).change() }, true},
 }

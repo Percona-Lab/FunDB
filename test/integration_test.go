@@ -56,7 +56,11 @@ func TestMain(m *testing.M) {
 	if external != "" {
 		keyspace := fmt.Sprintf("test-%d", time.Now().UnixNano())
 		var stop, stop2 func()
-		addr, stop, err = launch(keyspace, "secret")
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		must(err)
+		metricsAddr = l.Addr().String()
+		l.Close()
+		addr, stop, err = launch(keyspace, "secret", "-metrics-listen", metricsAddr)
 		must(err)
 		addr2, stop2, err = launch(keyspace, "secret")
 		if err != nil {

@@ -200,9 +200,7 @@ impl Test {
                 column,
                 of,
             } => (s.upgrade()).map_or(0.0, |s| of.share(&s, table, *column, params) * s.rows),
-            Test::Number(n) => params
-                .get(*n as usize)
-                .map_or(0.0, |v| v.get().as_number() as f64),
+            Test::Number(n) => params.get(*n as usize).map_or(0.0, |v| v.get().as_float()),
         };
         (rows.max(1.0).log2() / 2.0).round() as u8
     }
@@ -340,13 +338,13 @@ impl<'a> Known<'a> {
     /// How many rows a LIMIT lets through.
     pub fn limit(&self, e: &Expr) -> f64 {
         match &e.node {
-            Node::Const(v) => v.get().as_number() as f64,
+            Node::Const(v) => v.get().as_float(),
             Node::Param(n) if (*n as usize) < self.given => {
                 if let Some(assumed) = self.assumed.get() {
                     return assumed * 1e6;
                 }
                 self.tests.borrow_mut().push(Test::Number(*n));
-                self.params.borrow()[*n as usize].get().as_number() as f64
+                self.params.borrow()[*n as usize].get().as_float()
             }
             _ => 10.0,
         }

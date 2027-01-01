@@ -269,6 +269,12 @@ impl Txn {
         &self.db.0.handles[self.home]
     }
 
+    /// Has the transaction behave like this from now on.
+    pub fn behave(&mut self, settings: Settings) {
+        self.holder.session = settings.session;
+        self.settings = settings;
+    }
+
     /// Ends the transaction, if it has not ended, and begins another one with the same settings.
     /// A session that does so needs less memory and time than with a new one each time. Its
     /// version is asked for when it is first used.
