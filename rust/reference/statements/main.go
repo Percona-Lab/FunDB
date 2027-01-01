@@ -165,7 +165,7 @@ func fromFile(path string, all []server, show int) {
 		if q == "" || strings.HasPrefix(q, "#") {
 			continue
 		}
-		if first, _, _ := strings.Cut(q, " "); !slices.Contains(words, first) {
+		if first, _, _ := strings.Cut(q, " "); !slices.Contains(words, strings.ToUpper(first)) {
 			q = "SELECT " + q
 		}
 		answers := make([]answer, len(all))
@@ -219,7 +219,7 @@ func (s server) run(q string) (a answer) {
 		a.code, a.text = e.Number, expression(e.Message)
 		return a
 	}
-	if !strings.HasPrefix(q, "SELECT") && !strings.HasPrefix(q, "(SELECT") {
+	if first := strings.ToUpper(strings.TrimLeft(q, "(")); !strings.HasPrefix(first, "SELECT") {
 		r, err := s.c.ExecContext(ctx, q)
 		if err != nil {
 			return failed(err)
