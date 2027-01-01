@@ -274,6 +274,22 @@ const OWN: [u32; 20] = [
     1504, 1653, 1657, 1818,
 ];
 
+/// MySQL's words for what the parser writes as `line 1 column 2 near "text" `.
+fn near(text: &str) -> Option<String> {
+    let (line, rest) = text.strip_prefix("line ")?.split_once(" column ")?;
+    let (_, rest) = rest.split_once(" near \"")?;
+    let rest = match rest.strip_suffix("\" ") {
+        Some(rest) => rest,
+        None => rest.rsplit_once("\" (total length ")?.0,
+    };
+    let rest = &rest[..rest.floor_char_boundary(80)];
+    let rest = rest.replace(|c| c > '\u{ffff}', "?");
+    Some(format!(
+        "check the manual that corresponds to your MySQL server version for the right syntax to \
+         use near '{rest}' at line {line}"
+    ))
+}
+
 /// An error of the parser with the number and text that MySQL has for it.
 fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
     let code = e.code() as u32;
@@ -282,7 +298,8 @@ fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
         c if OWN.contains(&c) => error(c, String::from_utf8_lossy(e.message())),
         _ => {
             let text = e.full();
-            let mut text = String::from_utf8_lossy(&text).into_owned();
+            let text = String::from_utf8_lossy(&text);
+            let mut text = near(&text).unwrap_or_else(|| text.into_owned());
             if maria {
                 text = text.replacen("MySQL server version", "MariaDB server version", 1);
             }

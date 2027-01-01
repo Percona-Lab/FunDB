@@ -3,7 +3,7 @@
 mod options;
 
 use fundb_mysql::session::{Limits, Server, Session};
-use fundb_mysql::variables::COMPATIBILITY;
+use fundb_mysql::variables::{COMPATIBILITY, SECURE};
 use fundb_server::handler::{Administrator, Connection};
 use fundb_store::{Database, Options as StoreOptions};
 use fundb_wire::protocol::capability;
@@ -148,11 +148,12 @@ async fn run(o: &Options) -> Result<(), Failure> {
         Some(p) => Plugin::from_name(p).ok_or("-auth-plugin: unknown")?,
     };
     let tls = match o.get("tls-cert").filter(|c| !c.is_empty()) {
+        Some("none") => None,
         Some(cert) => {
             let key = std::fs::read(o.get("tls-key").unwrap_or_default())?;
             Some(TlsConfig::from_pem(&std::fs::read(cert)?, &key)?)
         }
-        None => None,
+        None => Some(TlsConfig::self_signed()?),
     };
     let given = o.number("memory")?.filter(|n| *n > 0);
     let most = given.unwrap_or_else(memory);
@@ -189,12 +190,14 @@ async fn run(o: &Options) -> Result<(), Failure> {
     server.db.identify().await.map_err(|e| format!("{e:?}"))?;
     server.refresh().await.map_err(|e| format!("{e:?}"))?;
     let user = o.get("user").unwrap_or("root");
-    if let Some(mode) = o
-        .get("compatibility")
-        .filter(|m| *m != server.globals.compat().name())
-    {
-        let mut session = Session::new(&server, 0, user, "localhost", Arc::new(|| ()))?;
-        session.set_global(COMPATIBILITY, mode).await?;
+    let compat = o.get("compatibility");
+    let compat = compat.filter(|m| *m != server.globals.compat().name());
+    let secure = o.is_on("require-secure-transport") && !server.globals.is_on(SECURE);
+    for (name, v) in [(COMPATIBILITY, compat), (SECURE, secure.then_some("ON"))] {
+        if let Some(v) = v {
+            let mut session = Session::new(&server, 0, user, "localhost", Arc::new(|| ()))?;
+            session.set_global(name, v).await?;
+        }
     }
     let service = Arc::new(Service {
         server: server.clone(),

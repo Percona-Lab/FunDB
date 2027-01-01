@@ -32,7 +32,12 @@ const OPTIONS: [(&str, bool, &str); 34] = [
         true,
         "how the administrator logs in: caching_sha2_password (default) or mysql_native_password",
     ),
-    ("tls-cert", true, "PEM certificate; enables TLS"),
+    (
+        "tls-cert",
+        true,
+        "PEM certificate for TLS; none for no TLS (default: one that the server makes itself at each \
+         start and that clients cannot verify)",
+    ),
     ("tls-key", true, "PEM key of the certificate"),
     (
         "fdb-client-threads",
@@ -58,7 +63,12 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("version", false, "print the version of FunDB and end"),
     ("events", false, ""),
     ("load-directory", true, ""),
-    ("require-secure-transport", false, ""),
+    (
+        "require-secure-transport",
+        false,
+        "refuse clients that use neither TLS nor the socket; the same as SET GLOBAL \
+         require_secure_transport = ON",
+    ),
     ("debug-listen", true, ""),
     ("metrics-listen", true, ""),
     ("mcp-listen", true, ""),
