@@ -10,6 +10,7 @@
 package main
 
 import (
+	"maps"
 	"context"
 	"database/sql"
 	"errors"
@@ -173,8 +174,8 @@ func main() {
 	}
 	if *results != "" {
 		var out strings.Builder
-		for _, k := range chosen {
-			fmt.Fprintf(&out, "%s\t%d\t%d\n", k.name, same[k.name], made[k.name])
+		for _, name := range slices.Sorted(maps.Keys(made)) {
+			fmt.Fprintf(&out, "%s\t%d\t%d\n", name, same[name], made[name])
 		}
 		if err := os.WriteFile(*results, []byte(out.String()), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, err)

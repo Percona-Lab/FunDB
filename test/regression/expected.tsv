@@ -4368,6 +4368,31 @@ parallel	TestXATransfers/OPTIMISTIC	1	1
 parallel	TestXATransfers/PESSIMISTIC	1	1
 parallel	TestXAWatched	1	1
 parallel	completed	1	1
+random	aggregates	759	795
+random	define	735	790
+random	delete	774	774
+random	derived	769	779
+random	distinct	754	760
+random	filter	747	752
+random	functions	722	766
+random	group	764	807
+random	insert	765	765
+random	insert queries	738	742
+random	insert select	724	724
+random	join	757	773
+random	joins	764	764
+random	joins change	779	779
+random	order	756	759
+random	sets	692	721
+random	subquery	757	770
+random	total	758	765
+random	union	724	744
+random	update	744	756
+random	values	798	811
+random	views	1466	1531
+random	views change	778	781
+random	zones	823	823
+random	zones change	769	769
 server	no panics	1	1
 server	still runs	1	1
 ssb	Star Schema Benchmark	1	1
