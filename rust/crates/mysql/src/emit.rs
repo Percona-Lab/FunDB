@@ -118,15 +118,26 @@ impl Layout {
                 return self.emit(&l.body, ops);
             }
             Node::Call(c) => {
-                let finish = |args, to| match <[Operand; 2]>::try_from(args) {
-                    Ok(args) if c.kernel != Kernel::None => Op::Pair {
-                        kernel: c.kernel,
-                        f: c.f,
-                        strict: c.strict,
-                        args,
-                        to,
-                    },
-                    args => call(c.f, c.strict, args.map_or_else(|a| a, Vec::from), &e.t, to),
+                let finish = |args: Vec<Operand>, to| {
+                    if let Some(f) = &c.ready {
+                        return Op::Ready {
+                            f: f.clone(),
+                            strict: c.strict,
+                            args: args.into(),
+                            text: e.t.is_text().then_some((e.t.kind, e.t.collation)),
+                            to,
+                        };
+                    }
+                    match <[Operand; 2]>::try_from(args) {
+                        Ok(args) if c.kernel != Kernel::None => Op::Pair {
+                            kernel: c.kernel,
+                            f: c.f,
+                            strict: c.strict,
+                            args,
+                            to,
+                        },
+                        args => call(c.f, c.strict, args.map_or_else(|a| a, Vec::from), &e.t, to),
+                    }
                 };
                 return self.arguments(&c.args, c.strict, ops, Box::new(finish));
             }

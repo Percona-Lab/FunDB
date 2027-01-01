@@ -15,6 +15,7 @@ use fundb_collate::Collation;
 use fundb_engine::{Raised, Result};
 use fundb_store::{Kind, LockMode, OwnedValue, Value};
 use fundb_wire::protocol::status;
+use jiff::tz::TimeZone;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -338,6 +339,8 @@ pub struct Vars {
     collation: Box<str>,
     pub text: Collation,
     pub modes: Arc<Modes>,
+    /// The time zone of the session.
+    pub zone: TimeZone,
     /// What SET timestamp has given, in microseconds.
     clock: Option<i64>,
     pub lock_mode: LockMode,
@@ -455,6 +458,7 @@ impl Vars {
             collation: DEFAULT_COLLATION.into(),
             text: Collation::IgnoreCase,
             modes: MODES.clone(),
+            zone: TimeZone::UTC,
             clock: None,
             lock_mode: LockMode::Pessimistic,
             select_limit: MAX,
@@ -484,7 +488,9 @@ impl Vars {
 
     /// What the functions of a statement get.
     pub fn front(&self, now: i64, changing: bool) -> Front {
-        Front::new(now, self.modes.clone(), changing, self.shared.clone())
+        let mut front = Front::new(now, self.modes.clone(), changing, self.shared.clone());
+        front.zone = self.zone.clone();
+        front
     }
 
     /// How many warnings and how many errors there are now.
@@ -611,7 +617,7 @@ impl Vars {
                     true => modes::names_of(v.n),
                     false => words,
                 };
-                self.modes = Arc::new(Modes::parse(&named)?);
+                self.modes = Arc::new(Modes::parse(&named)?.of(self.modes.compat));
                 return Ok(());
             }
             "autocommit" => {
