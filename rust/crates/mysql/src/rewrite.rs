@@ -242,7 +242,7 @@ impl Build {
         let Apart {
             mut block,
             kind,
-            outer,
+            mut outer,
         } = self.apart(q)?;
         if let (SubqueryKind::Exists, Some(l)) = (&kind, &block.limit) {
             let some = l.value().is_some_and(|v| v.is_integer() && v.n != 0);
@@ -260,11 +260,23 @@ impl Build {
                 Node::And(l) => l,
                 _ => vec![test],
             },
-            SubqueryKind::Member { of, values } => of
-                .into_iter()
-                .zip(values)
-                .map(|(l, r)| equal(l, r))
-                .collect(),
+            SubqueryKind::Member { of, values } => {
+                // What is compared belongs to the query around it, like the values in `outer`.
+                let pairs = (0..).zip(of.into_iter().zip(values));
+                let pair = |(i, (e, value)): (u32, (Expr, Expr))| {
+                    let param = u32::MAX - i;
+                    let (t, node) = (e.t, Node::Param(param));
+                    outer.push(Outer { e, param });
+                    let held = Expr {
+                        t,
+                        node,
+                        deps: OUTER,
+                        origin: Origin::Computed,
+                    };
+                    equal(held, value)
+                };
+                pairs.map(pair).collect()
+            }
             _ => vec![],
         };
         // A subquery without any of both runs only once.
