@@ -30,6 +30,14 @@ PostgreSQL starts after step 7. Its needs shape the structure now: `engine` know
 types, functions, `information_schema`), `server` (protocols), then `geo`, `vector`, `export`, `js`, `binlog`, `agents`.
 A crate knows only those before it. `parser` is used only by `mysql`.
 
+## To do better than in Go
+
+* **Catalog:** after a schema change, read and decode only the definitions that changed. In Go, each DDL statement decoded those of all
+  tables again: 90 to 280 ms with 5,000 tables.
+* **Work per query:** a point select takes about 219 µs of CPU, where a minimal Go server needs 87 µs.
+* **Unique indexes:** new entries are locked like rows. The second of two transactions that insert the same key waits at the `INSERT` and then
+  gets error 1062, not 1213 at `COMMIT`.
+
 ## Memory
 
 Rust has no garbage collector, but memory can still leak (cycles of `Arc`, tasks that never end, results of the C library) or grow without a limit
