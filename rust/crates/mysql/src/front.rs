@@ -6,6 +6,7 @@ use crate::value::in_warning;
 use fundb_engine::{Context, Result};
 use fundb_store::table::Table;
 use fundb_store::{OwnedValue, Value};
+use jiff::tz::TimeZone;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -32,6 +33,9 @@ pub struct Front {
     /// When the statement began: microseconds since 1970 in UTC.
     pub now: i64,
     pub modes: Arc<Modes>,
+    /// The time zone of the session. It is not part of the keys of plans, so what reads it has to
+    /// be made by `Build::session`.
+    pub zone: TimeZone,
     /// The statement stores what it computes, for which strict mode has rules.
     pub changing: bool,
     pub shared: Arc<Mutex<Shared>>,
@@ -46,6 +50,7 @@ impl Front {
         Front {
             now,
             modes,
+            zone: TimeZone::UTC,
             changing,
             shared,
             tables: vec![],
