@@ -322,13 +322,13 @@ pub fn multiply<'a>(a: &Value, b: &Value, arena: &'a Arena) -> Value<'a> {
     }
 }
 
-/// a / b with at least four digits more than a has, as MySQL does, or nothing if b is 0.
-pub fn divide<'a>(a: &Value, b: &Value, arena: &'a Arena) -> Option<Value<'a>> {
+/// a / b with at least so many digits `more` than a has, as MySQL does, or nothing if b is 0.
+pub fn divide<'a>(a: &Value, b: &Value, more: u8, arena: &'a Arena) -> Option<Value<'a>> {
     let words = |digits: u32| digits.div_ceil(9) * 9;
     let (of_a, of_b) = (a.scale as u32, b.scale as u32);
     let (x, y) = (words(of_a), words(of_b));
-    let more = (4 + of_a + of_b).saturating_sub(x + y);
-    let s = words(x + y + more).min(72);
+    let more = (more as u32 + of_a + of_b).saturating_sub(x + y);
+    let s = words(x + y + more).min(81);
     let n = unscaled(a).times_power((s + of_b).saturating_sub(of_a));
     let by = unscaled(b);
     let n = match (&n, &by) {

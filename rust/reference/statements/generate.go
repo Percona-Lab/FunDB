@@ -374,4 +374,5 @@ var statements = []kind{
 	{"joins change", func(g *generator) string { return (&joins{generator: g}).change() }, true},
 	{"zones", zonesQuery, false},
 	{"zones change", zonesChange, true},
+	{"digits", digitsQuery, false},
 }

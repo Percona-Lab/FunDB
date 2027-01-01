@@ -2,6 +2,7 @@
 
 use crate::error::error;
 use crate::front::{Cx, Front, first};
+use crate::functions::number::with_all_digits;
 use crate::modes::Modes;
 use crate::query::SourceColumn;
 use crate::types::{Firm, Type, mixed};
@@ -9,7 +10,8 @@ use crate::value::{self, check_number};
 use fundb_collate::Collation;
 use fundb_engine::{Cmp, Context, Function, Kernel, Ready, Result};
 use fundb_parser::deep;
-use fundb_store::{Arena, Kind, OwnedValue, Value};
+use fundb_store::catalog::Compat;
+use fundb_store::{Arena, Kind, OwnedValue, Value, decimal};
 use std::sync::Arc;
 
 /// What an expression needs: a bit for each source of its block, and these.
@@ -102,6 +104,9 @@ pub struct Call {
     pub kernel: Kernel,
     /// What takes the place of `f`.
     pub ready: Option<Arc<dyn Ready>>,
+    /// The last argument is the number of digits after the point to which a DECIMAL is rounded.
+    /// What computes with the value takes it with all its digits, see `Build::exact`.
+    pub rounds: bool,
 }
 
 /// In which order the arguments of a function are computed. It shows in errors and warnings.
@@ -140,6 +145,16 @@ pub struct Arm {
     pub when: Expr,
     /// Nothing if the arm is for a `when` that is not NULL, and its value is that.
     pub then: Option<Expr>,
+}
+
+impl Arm {
+    fn value(&self) -> &Expr {
+        self.then.as_ref().unwrap_or(&self.when)
+    }
+
+    fn value_mut(&mut self) -> &mut Expr {
+        self.then.as_mut().unwrap_or(&mut self.when)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -206,6 +221,23 @@ impl Expr {
         } else {
             None
         }
+    }
+
+    /// It can have more digits than its type tells, see `Build::exact`.
+    pub fn is_long(&self) -> bool {
+        match &self.node {
+            Node::Call(c) => c.rounds,
+            Node::Case(arms, other) => {
+                let long = |e: &Expr| deep(|| e.is_long());
+                arms.iter().any(|a| long(a.value())) || long(other)
+            }
+            _ => false,
+        }
+    }
+
+    /// A DECIMAL that can have more or fewer digits than its type tells.
+    pub fn is_uneven(&self) -> bool {
+        self.is_long() || self.t.kind == Kind::Decimal && matches!(self.node, Node::Case(..))
     }
 
     pub fn column(&self) -> Option<&Column> {
@@ -344,6 +376,8 @@ pub struct Build {
     pub text: Collation,
     /// The time zone of the session is not UTC.
     pub zoned: bool,
+    /// How many digits after the point a quotient has more than what is divided.
+    pub more: u8,
     front: Front,
     /// The last number of a constant about which there can be a warning.
     warnings: i64,
@@ -352,12 +386,13 @@ pub struct Build {
 }
 
 impl Build {
-    pub fn new(modes: Arc<Modes>, text: Collation, zoned: bool) -> Build {
+    pub fn new(modes: Arc<Modes>, text: Collation, zoned: bool, more: u8) -> Build {
         Build {
             front: Front::new(0, modes.clone(), false, Arc::default()),
             modes,
             text,
             zoned,
+            more,
             warnings: 0,
             held: 0,
         }
@@ -391,6 +426,7 @@ impl Build {
                 turns: Turns::InOrder,
                 kernel: Kernel::None,
                 ready: None,
+                rounds: false,
             })),
         }
     }
@@ -448,6 +484,7 @@ impl Build {
                 turns: Turns::InOrder,
                 kernel: Kernel::None,
                 ready: Some(Arc::new(f)),
+                rounds: false,
             })),
         })
     }
@@ -458,8 +495,20 @@ impl Build {
     }
 
     fn made(&self, t: Type, f: Function, args: Vec<Expr>, strict: bool, kernel: Kernel) -> Expr {
+        self.folded(self.unfolded(t, f, args, strict, kernel))
+    }
+
+    fn unfolded(
+        &self,
+        t: Type,
+        f: Function,
+        args: Vec<Expr>,
+        strict: bool,
+        kernel: Kernel,
+    ) -> Expr {
+        let args: Vec<Expr> = args.into_iter().map(|a| self.settled(a)).collect();
         let deps = args.iter().fold(0, |d, a| d | a.deps);
-        let e = Expr {
+        Expr {
             t,
             deps,
             origin: Origin::Computed,
@@ -470,9 +519,67 @@ impl Build {
                 turns: Turns::InOrder,
                 kernel,
                 ready: None,
+                rounds: false,
             })),
-        };
-        self.folded(e)
+        }
+    }
+
+    /// A strict function whose last argument is the number of digits after the point, and that is
+    /// used with all its digits where MySQL does so.
+    pub fn rounds(&self, t: Type, f: Function, args: Vec<Expr>) -> Expr {
+        let mut e = self.unfolded(t, f, args, true, Kernel::None);
+        if let Node::Call(c) = &mut e.node {
+            c.rounds = true;
+        }
+        e
+    }
+
+    /// `rounds` for a value that has more digits than its type tells.
+    pub fn rounded(&self, e: Expr) -> Expr {
+        let (t, scale) = (e.t, Expr::info(e.t.scale as i64));
+        self.rounds(t, fewer_digits, vec![e, scale])
+    }
+
+    /// The value with all the digits that were computed, which can be more than its type tells.
+    pub fn exact(&self, e: Expr) -> Expr {
+        self.with_scale(e, Some(ALL_DIGITS))
+    }
+
+    /// The same for what computes with a DOUBLE.
+    pub fn real(&self, e: Expr) -> Expr {
+        self.with_scale(e, Some(AS_REAL))
+    }
+
+    /// The value with the digits that its type tells.
+    pub fn settled(&self, e: Expr) -> Expr {
+        self.with_scale(e, None)
+    }
+
+    fn with_scale(&self, mut e: Expr, n: Option<u8>) -> Expr {
+        match &mut e.node {
+            Node::Call(c) if c.rounds => {
+                c.rounds = false;
+                if let (Some(n), Some(scale)) = (n, c.args.last_mut()) {
+                    *scale = Expr::info(n as i64);
+                }
+                return self.folded(e);
+            }
+            Node::Case(arms, other) => {
+                let values = arms.iter_mut().map(Arm::value_mut);
+                for v in values.chain([&mut **other]).filter(|v| v.is_long()) {
+                    let old = std::mem::replace(v, Expr::null());
+                    *v = deep(|| self.with_scale(old, n));
+                }
+            }
+            _ => {}
+        }
+        e
+    }
+
+    /// Quotients and what is computed from them keep all their digits. In MySQL 9 only averages
+    /// do.
+    pub fn carries(&self) -> bool {
+        self.modes.compat != Compat::MySql97
     }
 
     /// Computes a call whose arguments are constants, unless it fails or warns.
@@ -665,6 +772,15 @@ impl Build {
 
     /// The value of the first arm whose condition holds.
     pub fn case(&self, arms: Vec<Arm>, other: Expr, t: Type) -> Expr {
+        let e = self.chosen(arms, other, t);
+        // MariaDB shows as many digits as the type has, MySQL no more than that.
+        if t.kind == Kind::Decimal && self.modes.is_maria() {
+            return with_all_digits(self, e, false);
+        }
+        e
+    }
+
+    fn chosen(&self, arms: Vec<Arm>, other: Expr, t: Type) -> Expr {
         let of = |a: &Arm| a.when.deps | a.then.as_ref().map_or(0, |t| t.deps);
         let deps = arms.iter().fold(other.deps, |d, a| d | of(a));
         let arms = arms.into_iter().map(|a| match a.then {
@@ -702,6 +818,33 @@ fn truth<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
         check_number(cx, &a[0])?;
     }
     Ok(Value::int(value::truth(&a[0]) as i64))
+}
+
+/// Instead of a number of digits after the point: as many as there are.
+pub const ALL_DIGITS: u8 = u8::MAX;
+/// The same, and an average is computed as a DOUBLE.
+pub const AS_REAL: u8 = u8::MAX - 1;
+
+/// A DECIMAL with no more digits after the point than `a[1]`.
+pub fn fewer_digits<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(at_most(a[0], &a[1], arena))
+}
+
+pub fn at_most<'a>(v: Value<'a>, scale: &Value, arena: &'a Arena) -> Value<'a> {
+    let scale = scale.n as u8;
+    if v.kind == Kind::Decimal && v.scale > scale {
+        return decimal::rescale(&v, scale, arena);
+    }
+    v
+}
+
+/// A DECIMAL with as many digits as `scale` tells.
+pub fn at_scale<'a>(v: Value<'a>, scale: &Value, arena: &'a Arena) -> Value<'a> {
+    let scale = scale.n as u8;
+    if (v.kind == Kind::Decimal || v.is_integer()) && scale < AS_REAL {
+        return decimal::rescale(&v, scale, arena);
+    }
+    v
 }
 
 /// Returns its argument, for calls that only change a type.

@@ -408,8 +408,8 @@ pub fn fixed_scale(a: &Type, b: &Type) -> u8 {
     a.scale.max(b.scale)
 }
 
-/// The type of a op b for one of + - * / %.
-pub fn arithmetic(op: u8, mut a: Type, mut b: Type) -> Type {
+/// The type of a op b for one of + - * / %, where a quotient has `more` digits after the point.
+pub fn arithmetic(op: u8, mut a: Type, mut b: Type, more: u8) -> Type {
     let not_null = a.not_null && b.not_null && op != b'/' && op != b'%';
     for t in [&mut a, &mut b] {
         let whole = if t.kind == Kind::Time { 7 } else { 14 };
@@ -446,7 +446,7 @@ pub fn arithmetic(op: u8, mut a: Type, mut b: Type) -> Type {
         r.kind = Kind::Float;
         r.scale = fixed_scale(&a, &b);
         if op == b'/' && r.scale > 0 {
-            r.scale = (r.scale + 4).min(decimal::MAX_SCALE);
+            r.scale = (r.scale + more).min(decimal::MAX_SCALE);
         }
         return r;
     }
@@ -479,7 +479,7 @@ pub fn arithmetic(op: u8, mut a: Type, mut b: Type) -> Type {
     r.kind = Kind::Decimal;
     (r.scale, r.length) = match op {
         b'*' => ((a.scale + b.scale).min(most), x + y),
-        b'/' => ((a.scale + 4).min(most), x + b.scale as u32 + 4),
+        b'/' => ((a.scale + more).min(most), x + b.scale as u32 + more as u32),
         _ => {
             let s = a.scale.max(b.scale);
             let whole = (x.saturating_sub(a.scale as u32)).max(y.saturating_sub(b.scale as u32));

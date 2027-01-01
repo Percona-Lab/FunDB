@@ -47,6 +47,12 @@ impl Build {
         r: Expr,
         place: Place,
     ) -> Result<Expr> {
+        // MariaDB compares what it shows, except for BETWEEN.
+        let (l, r) = if self.modes.is_maria() && name != "between" {
+            (self.settled(l), self.settled(r))
+        } else {
+            (self.exact(l), self.exact(r))
+        };
         let (of_l, of_r) = (side(&l), side(&r));
         // Neither the values of a list nor what is compared with a range are short for a year.
         let (l, r) = match place {

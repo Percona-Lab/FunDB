@@ -70,7 +70,7 @@ func main() {
 	}
 	g := &generator{Rand: rand.New(rand.NewPCG(*seed, 7))}
 	for _, s := range all {
-		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))}), zonesSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 9))})) {
+		for _, q := range slices.Concat(setup, fill, joinedSetup(&generator{Rand: rand.New(rand.NewPCG(99, 8))}), zonesSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 9))}), digitsSetup(&generator{Rand: rand.New(rand.NewPCG(*seed, 10))})) {
 			if strings.Contains(q, "DATABASE") || strings.HasPrefix(q, "USE") {
 				q = strings.ReplaceAll(q, "statements", *database)
 			}

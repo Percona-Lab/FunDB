@@ -301,6 +301,17 @@ const MOST_DIGITS: usize = 81;
 
 /// a op b, where op is one of + - * / %. Divisions by zero have no result.
 pub fn arithmetic<'a>(op: u8, a: &Value<'a>, b: &Value<'a>, arena: &'a Arena) -> Result<Value<'a>> {
+    with_digits(op, a, b, 0, arena)
+}
+
+/// `arithmetic` for quotients too, which have at least so many digits `more` than a.
+pub fn with_digits<'a>(
+    op: u8,
+    a: &Value<'a>,
+    b: &Value<'a>,
+    more: u8,
+    arena: &'a Arena,
+) -> Result<Value<'a>> {
     if a.is_null() || b.is_null() {
         return Ok(Value::NULL);
     }
@@ -337,7 +348,7 @@ pub fn arithmetic<'a>(op: u8, a: &Value<'a>, b: &Value<'a>, arena: &'a Arena) ->
         b'+' => decimal::add(&x, &y, arena),
         b'-' => decimal::subtract(&x, &y, arena),
         b'*' => decimal::multiply(&x, &y, arena),
-        b'/' => match decimal::divide(&x, &y, arena) {
+        b'/' => match decimal::divide(&x, &y, more, arena) {
             Some(d) => d,
             None => return Ok(Value::NULL),
         },

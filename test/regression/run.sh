@@ -20,7 +20,8 @@
 #                Star Schema Benchmark, TPC-DS
 #   random       new random statements compared with MySQL: joins, subqueries and
 #                queries in FROM and WITH in each other, and TIMESTAMP columns in
-#                all time zones. SEED repeats a run
+#                all time zones, and quotients and averages with any number of
+#                digits. SEED repeats a run
 #   drivers      what drivers of applications get from FunDB and from MySQL,
 #                see test/drivers
 #   wordpress    WordPress' own tests that use the database
@@ -139,6 +140,9 @@ if wants "sysbench tpcc gotpcc h ch ssb ds random drivers wordpress"; then
     (cd rust/reference/statements && go build -o "$OUT/statements" .) || exit 1
     "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -kinds "joins,joins change,zones,zones change" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
     printf 'random\tsame as MySQL\t%d\t1\n' "$(grep -c '^different: map\[\]$' "$OUT/random.log")" >> "$RESULTS"
+    # The last digits of about one in 5000 differ, where MySQL drops zeros before it divides.
+    "$OUT/statements" -seed "$SEED" -count 10000 -kinds digits "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/digits.log" 2>&1
+    awk '/^different: /{n = $0; gsub(/[^0-9]/, "", n); seen = 1} END {printf "random\tdigits of quotients\t%d\t1\n", seen && n + 0 < 10}' "$OUT/digits.log" >> "$RESULTS"
   fi
   if wants drivers; then
     say "drivers"

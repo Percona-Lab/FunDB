@@ -180,10 +180,18 @@ impl Globals {
     }
 
     pub fn is_on(&self, name: &str) -> bool {
+        self.number(name) != 0
+    }
+
+    pub fn number(&self, name: &str) -> u64 {
         let v = Table::of(Compat::default()).find(name);
-        v.is_some_and(|v| self.value(v, Compat::default()).get().n != 0)
+        v.map_or(0, |v| self.value(v, Compat::default()).get().n)
     }
 }
+
+/// How many sessions an account can have. In a session it is the limit of its account, if that has
+/// one.
+const MOST_SESSIONS: &str = "max_user_connections";
 
 /// Where SET changes a variable.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,6 +227,8 @@ pub struct Vars {
     pub modes: Arc<Modes>,
     /// The time zone of the session.
     pub zone: TimeZone,
+    /// How many digits after the point a quotient has more than what is divided.
+    pub more_digits: u8,
     /// What functions read of the variables.
     functions: Arc<Settings>,
     /// What SET timestamp has given, in microseconds.
@@ -262,7 +272,8 @@ pub struct Vars {
 }
 
 /// The variables that have fields in `Vars`.
-const FIELDS: [&str; 23] = [
+const FIELDS: [&str; 24] = [
+    "div_precision_increment",
     "cte_max_recursion_depth",
     "max_recursive_iterations",
     "group_concat_max_len",
@@ -354,6 +365,7 @@ impl Vars {
             schema_collation: None,
             modes: Arc::new(Modes::default().of(compat)),
             zone: TimeZone::UTC,
+            more_digits: 4,
             functions: Arc::default(),
             clock: None,
             lock_mode: LockMode::Pessimistic,
@@ -419,6 +431,13 @@ impl Vars {
         front
     }
 
+    /// How many sessions the account can have, 0 without a limit of its own.
+    pub fn limit_sessions(&mut self, most: i64) {
+        if most > 0 {
+            self.settings.insert(MOST_SESSIONS, number(most as u64));
+        }
+    }
+
     /// How many warnings and how many errors there are now.
     pub fn counted(&self) -> (u64, u64) {
         let errors = self
@@ -437,6 +456,7 @@ impl Vars {
     fn setting(&self, v: &Variable) -> OwnedValue {
         match self.settings.get(v.base) {
             Some(set) => set.clone(),
+            None if v.base == MOST_SESSIONS => self.globals.value(v, self.modes.compat),
             None => self.globals.value_in(v, &self.began),
         }
     }
@@ -720,6 +740,7 @@ impl Vars {
             "max_execution_time" => self.select_time = Duration::from_millis(v.n),
             "sql_select_limit" => self.select_limit = v.n,
             "cte_max_recursion_depth" | "max_recursive_iterations" => self.most_rounds = v.n,
+            "div_precision_increment" => self.more_digits = v.n as u8,
             "max_error_count" => self.most_warnings = v.n as usize,
             "sql_notes" => self.with_notes = v.n != 0,
             "time_zone" => self.zone = zone_named(words.as_bytes()).unwrap_or(TimeZone::UTC),

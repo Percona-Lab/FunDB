@@ -437,6 +437,8 @@ impl Binder<'_> {
 
     /// Makes a value of the query number `at` available in the innermost one.
     pub fn brought_in(&mut self, at: usize, e: Expr) -> Expr {
+        let long = e.is_long();
+        let e = self.build.exact(e);
         for s in &mut self.scopes[at + 2..] {
             s.block.deep = true;
         }
@@ -455,12 +457,13 @@ impl Binder<'_> {
                 next
             }
         };
-        Expr {
+        let e = Expr {
             t,
             node: Node::Param(param),
             deps: OUTER,
             origin: Origin::Computed,
-        }
+        };
+        if long { self.build.rounded(e) } else { e }
     }
 
     /// In which of the queries around here a name is, without using it.

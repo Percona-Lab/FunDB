@@ -73,7 +73,7 @@ fn decimals_are_like_in_go() {
         same(decimal::subtract(&a, &b, arena), 6, "difference");
         same(decimal::multiply(&a, &b, arena), 7, "product");
         same(
-            decimal::divide(&a, &b, arena).unwrap_or_default(),
+            decimal::divide(&a, &b, 4, arena).unwrap_or_default(),
             8,
             "quotient",
         );

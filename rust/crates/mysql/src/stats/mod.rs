@@ -22,12 +22,13 @@ use crate::front::lock;
 use counters::{COUNTERS, command_of};
 use fundb_engine::{Account, Charge, Counts};
 use fundb_parser::Stmt;
+use fundb_store::catalog::AccountName;
 use fundb_store::spread::Spread;
 use fundb_store::{Database, Stop};
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 use waited::{TIMED, Times};
 
@@ -128,6 +129,8 @@ pub struct Stats {
     charge: Mutex<Charge>,
     sessions: Mutex<BTreeMap<u64, Arc<Slot>>>,
     most_sessions: AtomicUsize,
+    /// The sessions of each account hold what is here.
+    accounts: Mutex<HashMap<AccountName, Weak<()>>>,
     failures: [AtomicU64; FAILURES.len()],
 }
 
@@ -280,6 +283,7 @@ impl Stats {
             rest: Arc::default(),
             sessions: Mutex::default(),
             most_sessions: AtomicUsize::new(0),
+            accounts: Mutex::default(),
             failures: Default::default(),
         }
     }
@@ -486,6 +490,20 @@ impl Stats {
     /// All sessions in the order of their numbers.
     pub fn sessions(&self) -> Vec<Arc<Slot>> {
         lock(&self.sessions).values().cloned().collect()
+    }
+
+    /// Counts a session of an account for as long as it has the result, which is none if there
+    /// would be more than `most`.
+    pub fn place(&self, name: &AccountName, most: usize) -> Option<Arc<()>> {
+        let mut all = lock(&self.accounts);
+        if let Some(a) = all.get(name).and_then(Weak::upgrade) {
+            // One of them is `a` itself.
+            return (Arc::strong_count(&a) <= most).then_some(a);
+        }
+        all.retain(|_, a| a.strong_count() > 0);
+        let a = Arc::default();
+        all.insert(name.clone(), Arc::downgrade(&a));
+        Some(a)
     }
 
     pub fn connections(&self) -> usize {

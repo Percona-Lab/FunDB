@@ -175,7 +175,14 @@ impl Build {
 
     pub fn cast(&mut self, e: Expr, to: &FieldType, text: &str) -> Result<Expr> {
         let e = match to.get_type() {
-            mysql::TYPE_LONGLONG => self.in_range(self.unwritten(e)),
+            mysql::TYPE_LONGLONG => {
+                // MySQL computes an average as a DOUBLE for this.
+                let maria = self.modes.is_maria();
+                let e = if maria { self.exact(e) } else { self.real(e) };
+                self.in_range(self.unwritten(e))
+            }
+            mysql::TYPE_NEW_DECIMAL => self.exact(e),
+            mysql::TYPE_FLOAT | mysql::TYPE_DOUBLE => self.real(e),
             _ => e,
         };
         let (length, scale) = (to.get_flen().max(0), to.get_decimal().max(0));

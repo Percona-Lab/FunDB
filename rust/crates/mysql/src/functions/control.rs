@@ -28,7 +28,10 @@ pub const TABLE: &[Entry] = &[
     }),
     special("if", 3, 3, choose),
     special("nullif", 2, 2, nullif),
-    special("any_value", 1, 1, |_, mut args| Ok(args.remove(0))),
+    special("any_value", 1, 1, |b, mut args| {
+        let e = args.remove(0);
+        Ok(if b.carries() { e } else { b.settled(e) })
+    }),
     special("isnull", 1, 1, |b, mut args| {
         Ok(b.is_null(args.remove(0), false))
     }),
@@ -96,7 +99,8 @@ fn coalesce(b: &mut Build, mut args: Vec<Expr>) -> Result<Expr> {
         return Ok(Expr::null());
     };
     let text = t.kind == Kind::String;
-    let arms = args.into_iter().map(|a| Arm {
+    let long = last.is_long() || args.iter().any(Expr::is_long);
+    let arms = args.into_iter().map(|a| b.exact(a)).map(|a| Arm {
         when: if text && a.t.is_year() {
             b.as_text(a)
         } else {
@@ -105,12 +109,11 @@ fn coalesce(b: &mut Build, mut args: Vec<Expr>) -> Result<Expr> {
         then: None,
     });
     let arms = arms.collect();
-    let e = b.case(arms, last, t);
+    let e = b.case(arms, b.exact(last), t);
     if t.kind != Kind::Decimal {
         return Ok(e);
     }
-    let scale = Expr::info(t.scale as i64);
-    Ok(b.strict(t, super::number::all_digits, vec![e, scale]))
+    Ok(super::number::with_all_digits(b, e, long))
 }
 
 fn choose(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {

@@ -4,7 +4,7 @@
 use fundb_engine::Error;
 use fundb_mysql::error::sent;
 use fundb_mysql::session::{Limits, Server, Session};
-use fundb_store::catalog::AccountName;
+use fundb_store::catalog::{AccountName, TenantLimits};
 use fundb_store::{Database, Options};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -1251,4 +1251,107 @@ async fn passwords() {
     u.fails("ALTER USER root IDENTIFIED BY 'x'", 1820).await;
     u.run("ALTER USER USER() IDENTIFIED BY 'another'").await;
     u.is("SELECT 1", &["1"]).await;
+}
+
+#[tokio::test]
+async fn read_only_once() {
+    let server = server("once").await;
+    let mut c = client(&server);
+    c.run("USE s; CREATE TABLE t (a INT); SET TRANSACTION READ ONLY")
+        .await;
+    // Only a statement that reads a table and succeeds ends it.
+    c.fails("INSERT INTO t VALUES (1)", 1792).await;
+    c.fails("SELECT nosuch FROM t", 1054).await;
+    c.is("SELECT 1", &["1"]).await;
+    c.fails("INSERT INTO t VALUES (1)", 1792).await;
+    c.is("SELECT COUNT(*) FROM t", &["0"]).await;
+    c.run("INSERT INTO t VALUES (1); SET SESSION TRANSACTION READ ONLY")
+        .await;
+    c.fails("INSERT INTO t VALUES (2)", 1792).await;
+    c.run("SET SESSION TRANSACTION READ WRITE; INSERT INTO t VALUES (3)")
+        .await;
+}
+
+#[tokio::test]
+async fn sessions_of_an_account() {
+    let server = server("limits").await;
+    let mut root = client(&server);
+    let one = AccountName {
+        user: "one".into(),
+        host: "%".into(),
+    };
+    let limits = |connections| TenantLimits {
+        connections,
+        ..TenantLimits::default()
+    };
+    let (mut a, mut b) = (client(&server), client(&server));
+    a.0.take_place(&one, &limits(1)).unwrap();
+    a.is("SELECT @@max_user_connections", &["1"]).await;
+    a.0.reset().await.unwrap();
+    a.is("SELECT @@max_user_connections", &["1"]).await;
+    let code = |e: Error| sent(&e).code;
+    assert_eq!(b.0.take_place(&one, &limits(1)).map_err(code), Err(1226));
+    root.run("SET GLOBAL max_user_connections = 1").await;
+    let mut b = client(&server);
+    assert_eq!(b.0.take_place(&one, &limits(0)).map_err(code), Err(1203));
+    drop(a);
+    b.0.take_place(&one, &limits(0)).unwrap();
+    root.run("SET GLOBAL max_user_connections = DEFAULT").await;
+}
+
+/// What is shown is not always what others compute with. The answers are those of the servers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn digits_of_quotients() {
+    let server = server("digits").await;
+    let mut c = client(&server);
+    c.run("USE s; CREATE TABLE q (a INT, d DECIMAL(10,2), k INT); INSERT INTO q VALUES (1, 1.1, 1), (2, 2.2, 1), (4, 4.5, 1)")
+        .await;
+    let averages = "SELECT avg(a), avg(a)*3, avg(a)=2.3333, coalesce(avg(a),0)*3, if(1,avg(a),0)*3, \
+         avg(a)/3, avg(a)*1e0, cast(avg(a) AS DECIMAL(12,10)), (SELECT avg(a) FROM q)*3, sum(a/3)*3, \
+         round(avg(a),8) FROM q";
+    let quotients = "SELECT 1/3*3, 1/3=0.3333, abs(1/3)*3, (3*7)-if(0,10.00,1), coalesce(1,2.0000000)/3, \
+         if(0,10.00,1), coalesce(1,2.0000000), round(1.5,8)";
+    c.is(averages, &["2.3333|7.0000|0|6.9999|7.0000|0.77777778|2.3333333333333335|2.3333333330|7.0000|6.9999|2.3333"])
+        .await;
+    c.is(
+        quotients,
+        &["0.9999|1|0.9999|20.00|0.33333333300|1|1.0000000|1.5"],
+    )
+    .await;
+    c.run("SET div_precision_increment=2").await;
+    c.is(
+        "SELECT 1/3, avg(a), avg(a)*3, avg(d), 1e0/4 FROM q",
+        &["0.33|2.33|7.00|2.6000|0.25"],
+    )
+    .await;
+    c.is(
+        "SELECT /*+ SET_VAR(div_precision_increment=0) */ 2/3, 1.5/7, avg(a) FROM q",
+        &["0|0.2|2"],
+    )
+    .await;
+    c.run("SET div_precision_increment=30; CREATE TABLE r AS SELECT 1/3 x, avg(a) y FROM q")
+        .await;
+    c.is("SELECT x FROM r", &["0.333333333333333333333333333333"])
+        .await;
+    c.run("SET GLOBAL fundb_compatibility='mysql8.0'").await;
+    let mut c = client(&server);
+    c.run("USE s").await;
+    c.is(averages, &["2.3333|7.0000|0|7.0000|7.0000|0.77777778|2.3333333333333335|2.3333333330|7.0000|7.0000|2.3333"])
+        .await;
+    c.is(
+        quotients,
+        &["1.0000|0|1.0000|20.00|0.33333333300|1|1.0000000|1.5"],
+    )
+    .await;
+    c.run("SET GLOBAL fundb_compatibility='mariadb'").await;
+    let mut c = client(&server);
+    c.run("USE s").await;
+    c.is(averages, &["2.3333|7.0000|1|7.0000|7.0000|0.77777778|2.3333333333333335|2.3333333330|7.0000|7.0000|2.33333333"])
+        .await;
+    c.is(
+        quotients,
+        &["1.0000|1|1.0000|20.00|0.33333333300|1.00|1.0000000|1.50000000"],
+    )
+    .await;
+    c.run("SET GLOBAL fundb_compatibility=DEFAULT").await;
 }

@@ -11,7 +11,7 @@ mod date;
 mod encode;
 mod interval;
 mod maria;
-mod number;
+pub mod number;
 mod pattern;
 mod regexp;
 mod text;
@@ -309,7 +309,10 @@ fn called(b: &mut Build, f: &Entry, shown: &str, args: Vec<Expr>) -> Result<Expr
         .map(|(i, a)| match () {
             _ if whole.contains(&i) => b.as_whole(a),
             _ if matches!(f.name, "hex" | "bit_count") => b.in_range(a),
-            _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => b.as_number(a, false),
+            _ if in_numbers && matches!(f.returns, Returns::Maybe(_)) => {
+                b.as_number(b.real(a), false)
+            }
+            _ if f.name == "format" => b.exact(a),
             _ if as_is => a,
             _ => year_as_text(b, a),
         })

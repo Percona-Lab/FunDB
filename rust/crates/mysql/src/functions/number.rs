@@ -3,7 +3,7 @@
 use super::encode::integer;
 use super::{Entry, MANY, Returns, entry, special};
 use crate::error::out_of_range;
-use crate::expr::{Build, Expr, Turns};
+use crate::expr::{Build, Expr, Turns, at_most, at_scale};
 use crate::front::{Cx, Front, by_zero, undefined};
 use crate::types::{self, Type};
 use crate::value::{
@@ -17,19 +17,27 @@ const FLOAT: Returns = Returns::Maybe(Type::of(Kind::Float));
 
 pub const TABLE: &[Entry] = &[
     special("abs", 1, 1, |b, args| {
-        let args = vec![b.as_number(args[0].clone(), false)];
+        let (uneven, long) = (args[0].is_uneven(), args[0].is_long());
+        let of = b.exact(args[0].clone());
+        let args = vec![b.as_number(of, false)];
         let mut t = args[0].t;
         (t.truth, t.fill, t.short) = (false, 0, false);
         if !t.is_number() {
-            t = types::arithmetic(b'+', t, Type::of(Kind::Int).always());
+            t = types::arithmetic(b'+', t, Type::of(Kind::Int).always(), 0);
             if t.kind != Kind::Decimal {
                 t.scale = 0;
             }
         }
-        Ok(b.strict(t, abs, args))
+        let e = b.strict(t, abs, args);
+        Ok(if uneven {
+            with_all_digits(b, e, long)
+        } else {
+            e
+        })
     }),
     special("pow", 2, 2, |b, args| {
-        let args = args.into_iter().map(|a| b.as_number(a, false)).collect();
+        let number = |a| b.as_number(b.real(a), false);
+        let args = args.into_iter().map(number).collect();
         Ok(b.strict(Type::of(Kind::Float), pow, args))
     }),
     special("mod", 2, 2, |b, args| {
@@ -171,12 +179,38 @@ fn pow<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
 
 /// l op r, where op is one of + - * / %.
 pub fn arithmetic(b: &mut Build, op: u8, l: Expr, r: Expr) -> Expr {
-    let t = types::arithmetic(op, l.t, r.t);
+    let t = types::arithmetic(op, l.t, r.t, b.more);
+    let uneven = l.is_uneven() || r.is_uneven();
+    let (l, r) = match t.kind {
+        Kind::Float => (b.real(l), b.real(r)),
+        _ => (b.exact(l), b.exact(r)),
+    };
     let (l, r) = (b.as_number(l, false), b.as_number(r, false));
-    if op == b'/' {
-        // Since MySQL 9 a quotient has only the digits that its type tells.
-        let args = vec![l, r, Expr::info(t.scale as i64)];
-        return b.strict(t, divide, args).turned(turns_for(&t));
+    if op == b'/' || uneven && t.kind == Kind::Decimal {
+        let f = match op {
+            b'+' => cut::<b'+'>,
+            b'-' => cut::<b'-'>,
+            b'*' => cut::<b'*'>,
+            b'/' => cut::<b'/'>,
+            _ => cut::<b'%'>,
+        };
+        let digits = [b.more, t.scale].map(|n| Expr::info(n as i64));
+        let args = [l, r].into_iter().chain(digits).collect();
+        let turns = turns_for(&t);
+        if !b.carries() || t.kind != Kind::Decimal {
+            let e = b.strict(t, f, args).turned(turns);
+            return if uneven {
+                with_all_digits(b, e, false)
+            } else {
+                e
+            };
+        }
+        let e = b.rounds(t, f, args).turned(turns);
+        return if op == b'/' && !uneven {
+            e
+        } else {
+            with_all_digits(b, e, false)
+        };
     }
     let ints = l.t.kind == Kind::Int && r.t.kind == Kind::Int;
     let decimals = l.t.kind == Kind::Decimal && r.t.kind == Kind::Decimal;
@@ -216,16 +250,13 @@ fn computed<'a, const OP: u8>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) ->
     Ok(v)
 }
 
-fn divide<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let v = value::arithmetic(b'/', &a[0], &a[1], arena)?;
+/// `computed` with no more digits than `a[3]` tells.
+fn cut<'a, const OP: u8>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    let v = value::with_digits(OP, &a[0], &a[1], a[2].n as u8, arena)?;
     if v.is_null() {
         return by_zero(cx);
     }
-    let scale = a[2].n as u8;
-    if v.kind == Kind::Decimal && v.scale > scale {
-        return Ok(decimal::rescale(&v, scale, arena));
-    }
-    Ok(v)
+    Ok(at_most(v, &a[3], arena))
 }
 
 /// l DIV r
@@ -271,10 +302,17 @@ pub fn negated(b: &mut Build, e: Expr) -> Expr {
             ..Type::of(Kind::Int)
         };
     } else if t.kind != Kind::Decimal {
-        t = types::arithmetic(b'-', Type::of(Kind::Int).always(), t);
+        t = types::arithmetic(b'-', Type::of(Kind::Int).always(), t, 0);
     }
+    let (uneven, long) = (e.is_uneven(), e.is_long());
+    let e = b.exact(e);
     let e = b.as_number(e, false);
-    b.strict(t, negative, vec![e])
+    let e = b.strict(t, negative, vec![e]);
+    if uneven {
+        with_all_digits(b, e, long)
+    } else {
+        e
+    }
 }
 
 fn negative<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
@@ -308,11 +346,13 @@ pub fn round_to(b: &mut Build, e: Expr, places: i64) -> Expr {
 
 /// ROUND, TRUNCATE, FLOOR and CEILING.
 fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
+    let uneven = args[0].is_uneven();
+    args[0] = b.exact(args[0].clone());
     let x = args[0].t;
     let mut t = x;
     (t.truth, t.fill) = (false, 0);
     if !t.is_number() {
-        t = types::arithmetic(b'+', t, Type::of(Kind::Int).always());
+        t = types::arithmetic(b'+', t, Type::of(Kind::Int).always(), 0);
     }
     if t.is_integer() && t.width.is_some() {
         t.width = Some(ColumnType::BigInt);
@@ -330,7 +370,22 @@ fn rounding(b: &mut Build, how: i64, mut args: Vec<Expr>) -> Expr {
         && let Some(n) = places
     {
         if to_places {
-            let scale = t.scale.min(n.clamp(0, MOST_PLACES) as u8);
+            let n = n.clamp(0, MOST_PLACES) as u8;
+            let scale = t.scale.min(n);
+            let more = b.modes.is_maria() && n > t.scale;
+            if more || uneven {
+                // A DECIMAL gets zeros.
+                let n = if more { n } else { scale };
+                let n = n.min(decimal::MAX_SCALE);
+                t.length = (t.length + n as u32 - t.scale as u32 + (how == ROUND && !more) as u32)
+                    .min(decimal::MAX_DIGITS as u32);
+                t.scale = n;
+                args.truncate(1);
+                args.extend([n as i64, how, t.packed()].map(Expr::info));
+                let e = b.strict(t, round, args);
+                let scale = Expr::info(t.scale as i64);
+                return b.strict(t, all_digits, vec![e, scale]);
+            }
             if scale < t.scale {
                 t.length = t.length - (t.scale - scale) as u32 + (how == ROUND) as u32;
                 t.scale = scale;
@@ -472,17 +527,32 @@ fn extreme(b: &mut Build, args: Vec<Expr>, largest: bool) -> Result<Expr> {
         };
     }
     if t.kind == Kind::Decimal {
-        let args = args.into_iter().map(|a| b.given(a, t)).collect();
+        let long = args.iter().any(Expr::is_long);
+        let args = args.into_iter().map(|a| b.given(b.exact(a), t)).collect();
         let e = b.strict(t, f, args);
-        return Ok(b.strict(t, all_digits, vec![e, Expr::info(t.scale as i64)]));
+        return Ok(with_all_digits(b, e, long));
     }
     let args = args.into_iter().map(|a| b.given(a, t)).collect();
     Ok(b.strict(t, f, args))
 }
 
-/// A DECIMAL with as many digits after the point as its type has.
-pub fn all_digits<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    Ok(decimal::rescale(&a[0], a[1].n as u8, arena))
+/// A DECIMAL that is shown with as many digits after the point as its type has. With `long` it can
+/// have more, which MySQL 9 rounds.
+pub fn with_all_digits(b: &Build, e: Expr, long: bool) -> Expr {
+    let (t, scale) = (e.t, Expr::info(e.t.scale as i64));
+    if t.kind != Kind::Decimal {
+        return e;
+    }
+    let e = b.exact(e);
+    let e = match long && !b.carries() {
+        true => b.settled(b.rounded(e)),
+        false => e,
+    };
+    b.rounds(t, all_digits, vec![e, scale])
+}
+
+fn all_digits<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(at_scale(a[0], &a[1], arena))
 }
 
 fn most<'a, const LARGEST: bool>(

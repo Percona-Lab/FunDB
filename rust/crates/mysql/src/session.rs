@@ -214,6 +214,8 @@ pub struct Session {
     pub(crate) named: HashMap<String, Arc<Prepared>>,
     /// The password has expired: nothing can be done before there is another one.
     pub(crate) expired: bool,
+    /// Counts it among the sessions of its account, and how many that can have.
+    pub(crate) place: Option<(Arc<()>, i64)>,
     account: Arc<Account>,
     pub stop: Stop,
     pub slot: Arc<Slot>,
@@ -513,6 +515,7 @@ impl Session {
             savepoints: vec![],
             named: HashMap::new(),
             expired: false,
+            place: None,
             account: Account::below(&server.account, "session", server.session_memory),
             stop,
             slot,
@@ -537,6 +540,9 @@ impl Session {
         vars.schema_collation = before;
         std::mem::swap(&mut vars.access, &mut self.vars.access);
         vars.access.reset();
+        if let Some((_, most)) = &self.place {
+            vars.limit_sessions(*most);
+        }
         self.vars = vars;
         {
             let mut s = lock(&self.vars.shared);

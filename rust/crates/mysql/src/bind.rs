@@ -3,7 +3,9 @@
 use crate::aggregates::{BitOp, Bits, Joined, Masks, Spread};
 use crate::compare::{Place, name_of};
 use crate::error::{error, operand_columns, unsupported};
-use crate::expr::{Arm, Build, Deps, Expr, Node, OUTER, Origin, PER_ROW, SUBQUERY};
+use crate::expr::{
+    AS_REAL, Arm, Build, Deps, Expr, Node, OUTER, Origin, PER_ROW, SUBQUERY, at_most,
+};
 use crate::functions::{self, Entry};
 use crate::query::{Aggregate, AggregateKind, RESULT, Subquery, SubqueryKind};
 use crate::scope::{Binder, ON, Scope, WHERE};
@@ -254,6 +256,7 @@ impl Binder<'_> {
             Ast::ParamMarker(x) => Ok(self.parameter(x.offset, |_| true)),
             _ => {
                 let e = self.expr(e)?;
+                let e = self.build.exact(e);
                 let read = matches!(e.node, Node::Subquery(_));
                 // Times and the names of ENUM and SET come as texts from a query.
                 Ok(
@@ -271,6 +274,7 @@ impl Binder<'_> {
     fn between(&mut self, of: Expr, low: Expr, high: Expr) -> Result<Expr> {
         let b = &mut self.build;
         let [of, low, high] = b.range([of, low, high]);
+        let of = b.exact(of);
         b.with(of, |b, of| {
             let low = b.compare("between", (Cmp::Ge, false), of.clone(), low, Place::Lenient)?;
             let high = b.compare("between", (Cmp::Le, false), of, high, Place::Lenient)?;
@@ -466,7 +470,12 @@ impl Binder<'_> {
             Ok(b.or(tests?))
         };
         match &left[..] {
-            [l] => b.with(l.clone(), |b, l| tests(b, &[l])),
+            [l] => {
+                let maria = b.modes.is_maria();
+                let l = l.clone();
+                let l = if maria { b.settled(l) } else { b.exact(l) };
+                b.with(l, |b, l| tests(b, &[l]))
+            }
             _ => tests(b, &left),
         }
     }
@@ -515,7 +524,15 @@ impl Binder<'_> {
             Ok(b.case(out, other, t))
         };
         match value {
-            Some(v) => self.build.with(v, |b, v| make(b, Some(v))),
+            Some(v) => {
+                let maria = self.build.modes.is_maria();
+                let v = if maria {
+                    self.build.settled(v)
+                } else {
+                    self.build.exact(v)
+                };
+                self.build.with(v, |b, v| make(b, Some(v)))
+            }
             None => make(&mut self.build, None),
         }
     }
@@ -539,7 +556,11 @@ impl Binder<'_> {
             self.warn(1287, ASSIGNED);
             let v = self.expr(v)?;
             self.volatile = true;
-            return Ok(self.build.set_user_variable(&name, v));
+            let long = v.is_long();
+            let v = self.build.exact(v);
+            let e = self.build.set_user_variable(&name, v);
+            let shown = long && !self.build.modes.is_maria();
+            return Ok(if shown { self.build.rounded(e) } else { e });
         }
         let known = self.user_types.get(&name[..]);
         let mut t = known.copied().unwrap_or_default();
@@ -732,7 +753,8 @@ impl Binder<'_> {
         self.add_subquery(s, kind?)
     }
 
-    fn add_subquery(&mut self, s: Scope, kind: SubqueryKind) -> Result<Expr> {
+    fn add_subquery(&mut self, mut s: Scope, kind: SubqueryKind) -> Result<Expr> {
+        let (mut long, mut case) = (false, false);
         let mut t = match &kind {
             SubqueryKind::Value => s.block.out[0].e.t,
             SubqueryKind::Exists => Type::TRUTH,
@@ -746,6 +768,11 @@ impl Binder<'_> {
                 && b.limit.is_none()
                 && b.offset.is_none();
             (t.not_null, t.truth) = (t.not_null && always, false);
+            let e = &mut s.block.out[0].e;
+            if e.is_long() && !s.block.distinct {
+                (long, case) = (true, matches!(e.node, Node::Case(..)));
+                *e = self.build.exact(e.clone());
+            }
         }
         let mut deps: Deps = Self::deps_of(&s.block) | SUBQUERY;
         if let SubqueryKind::Member { of, .. } = &kind {
@@ -762,11 +789,16 @@ impl Binder<'_> {
             deps,
         });
         let n = list.len() as u32 - 1;
-        Ok(Expr {
+        let e = Expr {
             t,
             node: Node::Subquery(n),
             deps,
             origin: Origin::Computed,
+        };
+        Ok(match long {
+            true if case => self.build.rounded(e),
+            true => functions::number::with_all_digits(&self.build, e, false),
+            false => e,
         })
     }
 
@@ -1004,11 +1036,22 @@ impl Binder<'_> {
         };
         if let (Some((sample, root)), Some(e)) = (spread, args.first()) {
             let t = Type::of(Kind::Float);
+            // MariaDB shows it with as many digits as an average.
+            let of = e.t;
+            let shown = of.is_integer() || of.kind == Kind::Decimal;
+            let shown = self.build.modes.is_maria() && shown;
+            let scale = if of.is_integer() { 0 } else { of.scale } + self.build.more;
             let once = self.build.once(e);
+            args[0] = self.build.exact(args[0].clone());
             args.extend([once, Expr::info(0)]);
             let e = self.build.strict(t, as_number, args);
             let kind = AggregateKind::Own(Arc::new(Spread { sample, root }));
-            return Ok(self.add_aggregate(kind, vec![e], false, t));
+            let e = self.add_aggregate(kind, vec![e], false, t);
+            return Ok(if shown {
+                functions::round_to(&mut self.build, e, scale as i64)
+            } else {
+                e
+            });
         }
         Err(unsupported(format!("the aggregate function {name}()")))
     }
@@ -1084,15 +1127,18 @@ impl Binder<'_> {
         let Ok([mut e]) = <[Expr; 1]>::try_from(args) else {
             return Err(unsupported("this aggregate"));
         };
+        let long = e.is_long();
+        e = self.build.exact(e);
         let of = e.t;
         let time = of.is_time() || of.kind == Kind::Time;
         let exact = of.is_integer() || time || of.kind == Kind::Decimal;
+        let digits = match of.kind {
+            _ if of.is_integer() => of.digits(),
+            Kind::Decimal => of.length,
+            _ => 20,
+        };
         let sum = if exact {
-            let (digits, scale) = match of.kind {
-                _ if of.is_integer() => (of.digits(), 0),
-                Kind::Decimal => (of.length, of.scale),
-                _ => (20, of.scale),
-            };
+            let scale = if of.is_integer() { 0 } else { of.scale };
             Type::of(Kind::Decimal)
                 .length((digits + 22).min(decimal::MAX_DIGITS as u32))
                 .scale(scale)
@@ -1107,7 +1153,15 @@ impl Binder<'_> {
                 .build
                 .strict(to, as_number, vec![e, once, Expr::info(to.scale as i64)]);
         }
-        let total = self.add_aggregate(AggregateKind::Sum, vec![e], distinct, sum);
+        let mut total_of = sum;
+        if long {
+            // A quotient has nine digits more than it needs, or eighteen.
+            total_of.scale = (sum.scale.div_ceil(9) * 9 + 9).min(decimal::MAX_SCALE);
+        }
+        let mut total = self.add_aggregate(AggregateKind::Sum, vec![e], distinct, total_of);
+        if long {
+            total = self.build.rounded(Expr { t: sum, ..total });
+        }
         if !average {
             return Ok(if sum.kind == Kind::Float && sum.scale > 0 {
                 functions::round_to(&mut self.build, total, sum.scale as i64)
@@ -1124,13 +1178,19 @@ impl Binder<'_> {
         let mut t = sum;
         t.scale = match sum.kind {
             Kind::Float if sum.scale == 0 => 0,
-            _ => (sum.scale + 4).min(decimal::MAX_SCALE),
+            _ => (sum.scale + self.build.more).min(decimal::MAX_SCALE),
         };
         if sum.kind == Kind::Decimal {
-            t.length = sum.length - 18;
+            t.length = (digits + self.build.more as u32).min(decimal::MAX_DIGITS as u32);
         }
-        let args = vec![total, count, Expr::info(t.scale as i64)];
-        Ok(self.build.strict(t, average_of, args))
+        let digits = [self.build.more, t.scale].map(|n| Expr::info(n as i64));
+        let args = [self.build.exact(total), count].into_iter().chain(digits);
+        let args = args.collect();
+        Ok(if t.kind == Kind::Decimal {
+            self.build.rounds(t, average_of, args)
+        } else {
+            self.build.strict(t, average_of, args)
+        })
     }
 
     fn add_aggregate(
@@ -1234,14 +1294,16 @@ fn as_number<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
 }
 
 fn average_of<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
-    let scale = a[2].n as u8;
-    let q = value::arithmetic(b'/', &a[0], &a[1], arena)?;
+    let scale = a[3].n as u8;
+    if scale == AS_REAL && !a[0].is_null() {
+        return Ok(Value::float(a[0].as_float() / a[1].as_float()));
+    }
+    let q = value::with_digits(b'/', &a[0], &a[1], a[2].n as u8, arena)?;
     Ok(match q.kind {
         Kind::Float if scale > 0 => {
             let text = format!("{:.*}", scale as usize, q.as_float());
             Value::float(text.parse().unwrap_or(q.as_float()))
         }
-        Kind::Decimal => decimal::rescale(&q, scale, arena),
-        _ => q,
+        _ => at_most(q, &a[3], arena),
     })
 }

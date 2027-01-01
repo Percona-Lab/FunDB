@@ -638,7 +638,12 @@ impl Binder<'_> {
         };
         let mut from = if let (Some(q), None) = (&x.select, &rows) {
             let parts = self.in_from(|b| b.query(q))?;
-            let block = self.whole(parts)?;
+            let mut block = self.whole(parts)?;
+            if !block.distinct {
+                for o in &mut block.out {
+                    o.e = self.build.exact(o.e.clone());
+                }
+            }
             if block.out.len() != columns.len() {
                 return Err(miscount(1));
             }

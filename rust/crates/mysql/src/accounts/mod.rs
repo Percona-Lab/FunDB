@@ -899,6 +899,32 @@ impl Session {
         self.expired = expired;
     }
 
+    /// Fails if the account has as many sessions on this server as it can have.
+    pub fn take_place(&mut self, name: &AccountName, limits: &TenantLimits) -> Result<()> {
+        self.vars.limit_sessions(limits.connections);
+        let most = match self.vars.number("max_user_connections") {
+            0 => usize::MAX,
+            n => n as usize,
+        };
+        if let Some(place) = self.server.stats.place(name, most) {
+            self.place = Some((place, limits.connections));
+            return Ok(());
+        }
+        let user = &name.user;
+        Err(if limits.connections > 0 {
+            let text = format!(
+                "User '{user}' has exceeded the 'max_user_connections' resource (current value: \
+                 {most})"
+            );
+            error(1226, text)
+        } else {
+            let text = format!(
+                "User {user} already has more than 'max_user_connections' active connections"
+            );
+            error(1203, text)
+        })
+    }
+
     /// Whether a statement may run although the password has expired.
     pub(crate) fn changes_own_password(&self, s: &Stmt) -> bool {
         if !matches!(s, Stmt::AlterUser(_) | Stmt::SetPwd(_)) {

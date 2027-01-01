@@ -556,7 +556,10 @@ impl Statements {
         key.extend_from_slice(&shape.id.to_le_bytes());
         key.extend_from_slice(&vars.modes.bits.to_le_bytes());
         key.extend_from_slice(&vars.access.rights().id.to_le_bytes());
-        key.push(crate::fields::collation_id(vars.text) as u8);
+        key.extend_from_slice(&[
+            crate::fields::collation_id(vars.text) as u8,
+            vars.more_digits,
+        ]);
         let zoned = vars.zone != TimeZone::UTC;
         key.push(serializable as u8 | (given.literals as u8) << 1 | (zoned as u8) << 2);
         for v in given.values {
@@ -612,7 +615,12 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         .collect();
     drop(users);
     Binder {
-        build: Build::new(vars.modes.clone(), vars.text, vars.zone != TimeZone::UTC),
+        build: Build::new(
+            vars.modes.clone(),
+            vars.text,
+            vars.zone != TimeZone::UTC,
+            vars.more_digits,
+        ),
         catalog: catalog.clone(),
         schema: schema.cloned(),
         variables: vars,
@@ -655,6 +663,7 @@ fn values(b: &mut Binder, list: &[Ast]) -> Result<Block> {
     b.clause(FIELDS);
     for (i, e) in list.iter().enumerate() {
         let e = b.expr(e)?;
+        let e = b.build.exact(e);
         let name = i.to_string().into();
         b.scope().block.out.push(output(e, name));
     }

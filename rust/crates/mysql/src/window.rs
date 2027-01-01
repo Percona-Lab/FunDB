@@ -209,6 +209,9 @@ impl Binder<'_> {
         let made = self.made_aggregate(name, args, false);
         let own = std::mem::replace(&mut self.scope().block.aggregates, others);
         let mut e = made?;
+        if name != "avg" || !self.build.modes.is_maria() {
+            e = self.build.settled(e);
+        }
         let args: Vec<Vec<Expr>> = own.iter().map(|a| a.args.clone()).collect();
         let base = self.scope().block.windowed.len() as u32;
         for mut a in own {
