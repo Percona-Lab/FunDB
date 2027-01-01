@@ -2,7 +2,8 @@
 //!
 //! An expression is a list of operations. Each one reads registers of a row and fills another
 //! one, for all selected rows of a chunk before the next one begins. Operands that are only
-//! needed for some rows are lists of their own, see `Op::And`, `Op::Or` and `Op::Case`.
+//! needed for some rows are lists of their own, see `Op::And`, `Op::Or`, `Op::Case` and
+//! `Op::Present`.
 
 use crate::chunk::Table;
 use crate::context::{Context, Function};
@@ -145,6 +146,12 @@ pub enum Op {
         left: Operand,
         rest: Box<Program>,
         right: Operand,
+        to: Reg,
+    },
+    /// NULL if one of `of` is, and otherwise what `rest` puts into `to`.
+    Present {
+        of: Box<[Operand]>,
+        rest: Box<Program>,
         to: Reg,
     },
     /// IF, CASE, COALESCE and their like.
@@ -328,6 +335,7 @@ impl Op {
                 right,
                 to,
             } => logic((left, rest, right, *to), true, cx, arena, t, selection)?,
+            Op::Present { of, rest, to } => present(of, rest, *to, cx, arena, t, selection)?,
             Op::Case { arms, other, to } => case(arms, other, *to, cx, arena, t, selection)?,
             Op::Among { of, set, to } => {
                 let of = of.get(cx, arena)?;
@@ -409,6 +417,38 @@ fn logic<'a>(
             Value::int(!or as i64)
         }
     });
+    cx.give_list(open);
+    Ok(())
+}
+
+fn present<'a>(
+    of: &[Operand],
+    rest: &Program,
+    to: Reg,
+    cx: &mut Context<'_>,
+    arena: &'a Arena,
+    t: &mut Table<'_, 'a>,
+    selection: &[u32],
+) -> Result<()> {
+    let of: SmallVec<[Got; 2]> = of.iter().map(|o| o.get(cx, arena)).collect::<Result<_>>()?;
+    let mut is_missing = |i: u32| {
+        if i >= t.end {
+            return false;
+        }
+        let row = t.row(i);
+        let missing = of.iter().any(|o| o.of(row).is_null());
+        if missing {
+            row[to as usize] = Value::NULL;
+        }
+        missing
+    };
+    let Some(first) = selection.iter().position(|&i| is_missing(i)) else {
+        return rest.run(cx, arena, t, selection);
+    };
+    let mut open = cx.list();
+    open.extend_from_slice(&selection[..first]);
+    open.extend(selection[first + 1..].iter().filter(|i| !is_missing(**i)));
+    rest.run(cx, arena, t, &open)?;
     cx.give_list(open);
     Ok(())
 }

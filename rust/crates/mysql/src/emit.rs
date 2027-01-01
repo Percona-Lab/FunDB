@@ -118,10 +118,7 @@ impl Layout {
                 return self.emit(&l.body, ops);
             }
             Node::Call(c) => {
-                let args: Result<Vec<Operand>> = c.args.iter().map(|a| self.emit(a, ops)).collect();
-                let args = args?;
-                let to = self.register();
-                match <[Operand; 2]>::try_from(args) {
+                let finish = |args, to| match <[Operand; 2]>::try_from(args) {
                     Ok(args) if c.kernel != Kernel::None => Op::Pair {
                         kernel: c.kernel,
                         f: c.f,
@@ -130,23 +127,27 @@ impl Layout {
                         to,
                     },
                     args => call(c.f, c.strict, args.map_or_else(|a| a, Vec::from), &e.t, to),
-                }
+                };
+                return self.arguments(&c.args, c.strict, ops, Box::new(finish));
             }
             Node::Compare(c) => {
-                let args = [self.emit(&c.sides[0], ops)?, self.emit(&c.sides[1], ops)?];
-                let to = self.register();
                 let kernel = if c.null_safe {
                     Kernel::None
                 } else {
                     kernel_of(c.op, &c.sides[0].t, &c.sides[1].t)
                 };
-                Op::Pair {
-                    kernel,
-                    f: function_of(c.op, c.null_safe),
-                    strict: !c.null_safe,
-                    args,
-                    to,
-                }
+                let finish = move |args: Vec<Operand>, to| {
+                    let mut args = args.into_iter();
+                    let mut next = || args.next().unwrap_or_else(Operand::null);
+                    Op::Pair {
+                        kernel,
+                        f: function_of(c.op, c.null_safe),
+                        strict: !c.null_safe,
+                        args: [next(), next()],
+                        to,
+                    }
+                };
+                return self.arguments(&c.sides, !c.null_safe, ops, Box::new(finish));
             }
             Node::And(l) => return self.list(l, false, ops),
             Node::Or(l) => return self.either(l, ops),
@@ -198,6 +199,42 @@ impl Layout {
             _ => return Err(Error::Plan("an operation without result")),
         };
         ops.push(op);
+        Ok(Operand::Reg(to))
+    }
+
+    /// Computes arguments and then what `finish` makes of them. If NULL is `strict`, arguments
+    /// that could fail or warn are computed only for rows where those before them are not NULL.
+    fn arguments(
+        &mut self,
+        args: &[Expr],
+        strict: bool,
+        ops: &mut Vec<Op>,
+        finish: Finish<'_>,
+    ) -> Result<Operand> {
+        // Each list but the first one is for the rows where the operands before it are there.
+        let mut lists = vec![];
+        let (mut now, mut nullable, mut have) = (std::mem::take(ops), vec![], vec![]);
+        for e in args {
+            if strict && !nullable.is_empty() && !is_quiet(e) {
+                lists.push((std::mem::take(&mut now), std::mem::take(&mut nullable)));
+            }
+            let o = self.emit(e, &mut now)?;
+            if !e.t.not_null {
+                nullable.push(o.clone());
+            }
+            have.push(o);
+        }
+        let to = self.register();
+        now.push(finish(have, to));
+        for (mut before, of) in lists.into_iter().rev() {
+            before.push(Op::Present {
+                of: of.into(),
+                rest: Box::new(Program(now)),
+                to,
+            });
+            now = before;
+        }
+        *ops = now;
         Ok(Operand::Reg(to))
     }
 
@@ -299,6 +336,20 @@ impl Layout {
         });
         Ok(Operand::Reg(to))
     }
+}
+
+/// Makes the operation that fills a register from its arguments.
+type Finish<'f> = Box<dyn FnOnce(Vec<Operand>, Reg) -> Op + 'f>;
+
+/// Whether nobody can tell if it was computed: it cannot fail, warn or change something.
+fn is_quiet(e: &Expr) -> bool {
+    let mut quiet = true;
+    e.walk(&mut |x| {
+        if let Node::Call(c) = &x.node {
+            quiet &= [same as *const (), give as *const ()].contains(&(c.f as *const ()));
+        }
+    });
+    quiet
 }
 
 fn call(f: engine::Function, strict: bool, args: Vec<Operand>, t: &Type, to: Reg) -> Op {
