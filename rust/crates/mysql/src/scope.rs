@@ -12,7 +12,7 @@ use fundb_parser::{
 };
 use fundb_store::catalog::ColumnType;
 use fundb_store::table::Table;
-use fundb_store::{Catalog, OwnedValue};
+use fundb_store::{Catalog, OwnedValue, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,6 +20,10 @@ use std::sync::Arc;
 pub trait Variables {
     /// @@name or @@global.name
     fn system(&self, name: &str, global: bool) -> Result<OwnedValue>;
+    /// The type of a variable that has the value `v`.
+    fn system_type(&self, name: &str, v: &Value) -> Type;
+    /// @@session.name
+    fn of_session(&self, name: &str) -> Result<OwnedValue>;
     /// A table of `information_schema` or the like, with its rows.
     fn rows_of(&self, binder: &Binder, schema: &str, name: &str) -> Result<Option<Source>>;
 }

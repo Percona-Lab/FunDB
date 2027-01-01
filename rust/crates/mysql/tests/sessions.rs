@@ -15,16 +15,20 @@ async fn server(name: &str) -> Arc<Server> {
         keyspace: format!("sessions-{name}"),
         ..Options::default()
     });
+    let server = serving(db.await.unwrap());
+    let mut c = client(&server);
+    c.run("DROP DATABASE IF EXISTS s; CREATE DATABASE s").await;
+    server
+}
+
+fn serving(db: Database) -> Arc<Server> {
     let limits = Limits {
         memory: 1 << 30,
         session_memory: 64 << 20,
         trees: 4 << 20,
         plans: 4 << 20,
     };
-    let server = Arc::new(Server::new(db.await.unwrap(), limits));
-    let mut c = client(&server);
-    c.run("DROP DATABASE IF EXISTS s; CREATE DATABASE s").await;
-    server
+    Arc::new(Server::new(db, limits))
 }
 
 fn client(server: &Arc<Server>) -> Client {
@@ -327,6 +331,104 @@ async fn indexes_of_new_tables() {
         )
         .await;
     }
+}
+
+/// Global values are for all servers, and for the sessions that begin after them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_variables() {
+    let one = server("globals").await;
+    let mut a = client(&one);
+    a.run("SET GLOBAL sort_buffer_size = DEFAULT; RESET PERSIST")
+        .await;
+    let other = serving(one.db.beside(None));
+    other.refresh().await.unwrap();
+    let mut b = client(&other);
+    a.run("SET GLOBAL sort_buffer_size = 40960, GLOBAL transaction_isolation = 'SERIALIZABLE'")
+        .await;
+    let both = "SELECT @@sort_buffer_size, @@global.sort_buffer_size, @@transaction_isolation";
+    b.is(both, &["262144|40960|REPEATABLE-READ"]).await;
+    let mut c = client(&other);
+    c.is(both, &["40960|40960|SERIALIZABLE"]).await;
+    c.0.reset().await.unwrap();
+    // Nothing is changed if a part is wrong.
+    a.fails(
+        "SET GLOBAL sort_buffer_size = 50000, GLOBAL max_connections = 'x'",
+        1232,
+    )
+    .await;
+    b.is("SELECT @@global.sort_buffer_size", &["40960"]).await;
+    a.run("SET PERSIST sort_buffer_size = 32769").await;
+    let stored = "SELECT * FROM performance_schema.persisted_variables ORDER BY 1";
+    let all = [
+        "sort_buffer_size|32769",
+        "transaction_isolation|SERIALIZABLE",
+    ];
+    b.is(stored, &all).await;
+    b.run("RESET PERSIST IF EXISTS max_connections; RESET PERSIST")
+        .await;
+    b.fails("RESET PERSIST max_connections", 3615).await;
+    a.is("SELECT @@global.sort_buffer_size", &["262144"]).await;
+    a.run("SET GLOBAL super_read_only = ON").await;
+    b.fails("CREATE TABLE s.t (i INT)", 1290).await;
+    a.run("SET GLOBAL super_read_only = OFF; SET GLOBAL read_only = OFF")
+        .await;
+    b.run("CREATE TABLE s.t (i INT)").await;
+}
+
+/// What a variable is depends on the mode of the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn modes_have_their_own_variables() {
+    let server = server("modes").await;
+    let mut a = client(&server);
+    a.is(
+        "SELECT @@max_error_count, VERSION() LIKE '9.7%'",
+        &["1024|1"],
+    )
+    .await;
+    a.fails("SELECT @@join_cache_level", 1193).await;
+    a.run("SET GLOBAL fundb_compatibility = 'mariadb'").await;
+    let mut b = client(&server);
+    b.is("SELECT @@max_error_count, @@join_cache_level", &["64|2"])
+        .await;
+    b.is("SELECT VERSION() LIKE '%-MariaDB-%'", &["1"]).await;
+    b.fails("SELECT @@super_read_only", 1193).await;
+    b.fails("SET PERSIST max_connections = 5", 1064).await;
+    a.run("SET GLOBAL fundb_compatibility = DEFAULT").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hints_set_variables() {
+    let server = server("hints").await;
+    let mut c = client(&server);
+    let sql = "SELECT /*+ SET_VAR(sort_buffer_size=64k) SET_VAR(sql_mode='') */ \
+        @@sort_buffer_size, @@sql_mode";
+    c.is(sql, &["65536|"]).await;
+    c.is("SELECT @@sort_buffer_size", &["262144"]).await;
+    for (hint, warning) in [
+        ("x=1", "3128"),
+        ("max_connections=1", "3637"),
+        ("sort_buffer_size=1", "1292"),
+        ("sort_buffer_size='a'", "1232"),
+    ] {
+        c.rows(&format!("SELECT /*+ SET_VAR({hint}) */ 1")).await;
+        let found = c.rows("SHOW WARNINGS").await;
+        assert!(found[0].contains(warning), "{hint}: {found:?}");
+    }
+}
+
+/// COMMIT AND CHAIN, and what completion_type makes of COMMIT.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transactions_follow_each_other() {
+    let server = server("chain").await;
+    let mut c = client(&server);
+    c.run("CREATE TABLE s.t (i INT); START TRANSACTION READ ONLY; COMMIT AND CHAIN")
+        .await;
+    c.fails("INSERT INTO s.t VALUES (1)", 1792).await;
+    c.run("ROLLBACK; INSERT INTO s.t VALUES (1)").await;
+    c.run("SET completion_type = CHAIN; BEGIN; COMMIT; INSERT INTO s.t VALUES (2)")
+        .await;
+    c.run("ROLLBACK AND NO CHAIN").await;
+    c.is("SELECT COUNT(*) FROM s.t", &["1"]).await;
 }
 
 /// Errors and warnings tell which parts of an expression were computed.

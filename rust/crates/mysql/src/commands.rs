@@ -3,20 +3,35 @@
 
 use crate::answer::{Answer, Outcome};
 use crate::bind::bare;
+use crate::describe::text_of;
 use crate::error::{error, unknown_schema, unsupported};
 use crate::fields::of_type;
 use crate::front::lock;
 use crate::session::Session;
 use crate::statement::Shape;
 use crate::types::Type;
+use crate::variables::{Change, Form, RESET, RESET_IF_EXISTS, Scope, clock};
 use fundb_engine::{Error, Result};
 use fundb_parser::{
     self as parser, AnalyzeTableStmt, CompletionType, ExecuteStmt, Expr as Ast,
     HistogramOperationType, PrepareStmt, SetStmt, Stmt, Text, VariableAssignment,
 };
+use fundb_store::catalog::{Moment, Setting};
+use fundb_store::ddl::IDENTITY;
 use fundb_store::{Kind, Level, OwnedValue, Value};
 use fundb_wire::Columns;
 use std::sync::Arc;
+
+/// A variable and its new value.
+enum Assignment {
+    /// The character set, its collation, and whether it is SET NAMES.
+    Names(String, Option<String>, bool),
+    User(String, OwnedValue),
+    System(Change),
+    /// Of the next transaction.
+    Next(String, OwnedValue),
+    Reset(String, bool),
+}
 
 /// Whether a text begins with these words.
 fn begins(text: &Text, words: &[&str]) -> bool {
@@ -42,6 +57,7 @@ impl Session {
         more: bool,
     ) -> Result<()> {
         let mut o = Outcome::default();
+        let mut ends = false;
         match s {
             Stmt::Begin(x) => {
                 self.commit().await?;
@@ -63,16 +79,16 @@ impl Session {
             }
             Stmt::Commit(x) => {
                 let (level, only) = (self.vars.next_level, self.vars.next_read_only);
-                plain(x.completion_type)?;
                 self.commit().await?;
                 (self.vars.next_level, self.vars.next_read_only) = (level, only);
+                ends = self.complete(x.completion_type).await?;
             }
             Stmt::Rollback(x) if !x.savepoint_name.is_empty() => {
                 self.back_to(&x.savepoint_name.as_str(), false).await?;
             }
             Stmt::Rollback(x) => {
-                plain(x.completion_type)?;
                 self.rollback();
+                ends = self.complete(x.completion_type).await?;
             }
             Stmt::Savepoint(x) => self.savepoint(&x.name.as_str()).await?,
             Stmt::ReleaseSavepoint(x) => self.back_to(&x.name.as_str(), true).await?,
@@ -115,7 +131,26 @@ impl Session {
         o.warnings = self.warned();
         answer.set_status(self.status());
         answer.ok(o, more);
+        if ends {
+            self.end();
+        }
         Ok(())
+    }
+
+    /// Does what COMMIT and ROLLBACK ask for besides, or `completion_type`. Returns whether the
+    /// connection is to end.
+    async fn complete(&mut self, c: CompletionType) -> Result<bool> {
+        let c = match c {
+            CompletionType::Default => self.vars.completion,
+            c => c as u8,
+        };
+        if c == 1 {
+            // The next transaction is like the last one.
+            let like = (self.level, self.reads_only);
+            self.begin().await?;
+            (self.level, self.reads_only) = like;
+        }
+        Ok(c == 2)
     }
 
     /// What `Session::run` has to know of the expressions in a statement.
@@ -224,6 +259,9 @@ impl Session {
                 return Err(unknown_schema(name));
             }
         }
+        let c = self.server.db.cached_catalog();
+        let def = c.as_ref().and_then(|c| c.schemas.get(name));
+        self.vars.schema_collation = def.map(|s| s.def.collation.0.name());
         self.schema = Some(name.into());
         lock(&self.vars.shared).schema = self.schema.clone();
         self.slot.uses(self.schema.clone());
@@ -232,13 +270,25 @@ impl Session {
 
     async fn set(&mut self, x: &SetStmt) -> Result<()> {
         let once = begins(&x.text, &["SET", "TRANSACTION"]);
+        let transaction =
+            once || has(&x.text, "TRANSACTION ISOLATION LEVEL") || has(&x.text, "TRANSACTION READ");
+        // All values are found out before the first variable changes.
+        let mut all = vec![];
         for v in &x.variables {
-            self.assign(v, once).await?;
+            all.push(self.assignment(v, once, transaction).await?);
+        }
+        for a in all {
+            self.assign(a).await?;
         }
         Ok(())
     }
 
-    async fn assign(&mut self, v: &VariableAssignment, once: bool) -> Result<()> {
+    async fn assignment(
+        &mut self,
+        v: &VariableAssignment,
+        once: bool,
+        transaction: bool,
+    ) -> Result<Assignment> {
         let name = v.name.as_str();
         let text = |x: &parser::ValueExpr| String::from_utf8_lossy(x.get_string()).into_owned();
         if name == "SetNAMES" || name == "SetCharset" {
@@ -247,16 +297,17 @@ impl Session {
                 _ => "default".into(),
             };
             let collation = v.extend_value.as_ref().map(text);
-            return self.vars.set_names(&charset, collation.as_deref());
+            return Ok(Assignment::Names(charset, collation, name == "SetNAMES"));
         }
         let name = name.to_lowercase();
         if !v.is_system {
-            let value = self.evaluate(&v.value).await?;
-            let mut shared = lock(&self.vars.shared);
-            shared.user_variables.insert(name.into(), value);
-            return Ok(());
+            return Ok(Assignment::User(name, self.evaluate(&v.value).await?));
         }
-        let global = v.is_global || v.is_instance;
+        let scope = match (v.is_global, v.is_instance) {
+            (_, true) => Scope::Persist,
+            (true, _) => Scope::Global,
+            _ => Scope::Session,
+        };
         let value = match bare(&v.value) {
             Ast::ColumnName(c) => {
                 let word = c.name.name.o().as_str().into_owned();
@@ -266,22 +317,128 @@ impl Session {
             Ast::Default(_) => None,
             e => Some(self.evaluate(e).await?),
         };
+        // The parser has the names of older servers for SET TRANSACTION.
+        let name = match &name[..] {
+            "tx_isolation" if transaction => "transaction_isolation".into(),
+            "tx_read_only" if transaction => "transaction_read_only".into(),
+            _ => name,
+        };
         let one_shot = name == "tx_isolation_one_shot";
-        if one_shot || !global && once && name.ends_with("_read_only") {
+        if one_shot || once && name == "transaction_read_only" && scope == Scope::Session {
             if self.open {
                 let text = "Transaction characteristics can't be changed while a transaction is \
                     in progress";
                 return Err(error(1568, text));
             }
-            return self.vars.set_next(&name, &value.unwrap_or_default().get());
+            return Ok(Assignment::Next(name, value.unwrap_or_default()));
         }
-        let before = self.vars.autocommit;
+        if matches!(&name[..], RESET | RESET_IF_EXISTS) {
+            let of = value.map(|v| text_of(&v.get())).unwrap_or_default();
+            return Ok(Assignment::Reset(of, name == RESET_IF_EXISTS));
+        }
+        if self.open && name == "sql_log_bin" && scope == Scope::Session {
+            let text = "Cannot modify @@session.sql_log_bin inside a transaction";
+            return Err(error(1694, text));
+        }
         let value = value.as_ref().map(OwnedValue::get);
-        self.vars.set(&name, value.as_ref(), global)?;
-        if !before && self.vars.autocommit {
-            self.commit().await?;
+        let change = self.vars.checked(&name, value.as_ref(), scope)?;
+        Ok(Assignment::System(change))
+    }
+
+    async fn assign(&mut self, a: Assignment) -> Result<()> {
+        match a {
+            Assignment::Names(set, collation, all) => {
+                self.vars.set_names(&set, collation.as_deref(), all)
+            }
+            Assignment::User(name, value) => {
+                let mut shared = lock(&self.vars.shared);
+                shared.user_variables.insert(name.into(), value);
+                Ok(())
+            }
+            Assignment::Next(name, value) => self.vars.set_next(&name, &value.get()),
+            Assignment::Reset(name, if_exists) => self.reset_setting(&name, if_exists).await,
+            Assignment::System(change) => {
+                let before = self.vars.autocommit;
+                if let Some(all) = self.vars.change(change)? {
+                    return self.store_settings(all).await;
+                }
+                if !before && self.vars.autocommit {
+                    self.commit().await?;
+                }
+                Ok(())
+            }
         }
-        Ok(())
+    }
+
+    /// SET GLOBAL, for the server itself.
+    pub async fn set_global(&mut self, name: &str, v: &str) -> Result<()> {
+        let value = Value::string(v.as_bytes());
+        let change = self.vars.checked(name, Some(&value), Scope::Global)?;
+        match self.vars.change(change)? {
+            Some(all) => self.store_settings(all).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Gives global variables new values, for all servers of the instance.
+    async fn store_settings(&mut self, all: Vec<(&'static str, OwnedValue)>) -> Result<()> {
+        let db = self.server.db.clone();
+        let (user, host) = {
+            let s = lock(&self.vars.shared);
+            (s.user.clone(), s.host.clone())
+        };
+        let mut settings = vec![];
+        for (name, value) in all {
+            let v = value.get();
+            match name {
+                "fundb_long_transactions" => {
+                    db.change_long(|l| {
+                        l.on = v.n != 0;
+                        l.large &= l.on;
+                    })
+                    .await?;
+                }
+                "fundb_long_transactions_max_history" => {
+                    db.change_long(|l| l.max_history = v.n as i64).await?;
+                }
+                _ => {
+                    let set = Setting {
+                        value: Form::kept(&v),
+                        time: Moment(clock()),
+                        user: format!("{user}@{host}"),
+                    };
+                    settings.push((name, Some(set)));
+                }
+            }
+        }
+        if !settings.is_empty() {
+            db.change_settings(&settings).await?;
+        }
+        self.server.refresh().await
+    }
+
+    /// RESET PERSIST of a variable, or of all if there is no name.
+    async fn reset_setting(&mut self, name: &str, if_exists: bool) -> Result<()> {
+        let db = self.server.db.clone();
+        let c = db.catalog().await?;
+        let name = name.to_lowercase();
+        let all: Vec<_> = match &name[..] {
+            "" => {
+                let all = c.settings.keys().filter(|n| &***n != IDENTITY);
+                all.map(|n| (&**n, None)).collect()
+            }
+            name => vec![(name, None)],
+        };
+        if !name.is_empty() && !c.settings.contains_key(&name[..]) {
+            let text = format!("Variable {name} does not exist in persisted config file");
+            if !if_exists {
+                return Err(error(3615, text));
+            }
+            self.vars.note(3615, text);
+            return Ok(());
+        }
+        db.change_settings(&all).await?;
+        self.server.refresh().await
     }
 
     async fn evaluate(&mut self, e: &Ast) -> Result<OwnedValue> {
@@ -332,14 +489,6 @@ impl Session {
             return Err(error(1210, "Incorrect arguments to EXECUTE"));
         }
         self.execute_here(&p, &mut values, answer).await
-    }
-}
-
-/// Fails for AND CHAIN and RELEASE.
-fn plain(c: CompletionType) -> Result<()> {
-    match c {
-        CompletionType::Default => Ok(()),
-        _ => Err(unsupported("AND CHAIN and RELEASE")),
     }
 }
 

@@ -1,0 +1,182 @@
+# Where FunDB differs from the servers whose variables are in the other files. Fields are separated
+# by tabs: the modes, what to do, and the name. Modes are `all`, `mysql` (both versions) or one
+# of `mysql9.7`, `mysql8.0` and `mariadb`. `=` gives a variable another default, `!` keeps it from being changed to anything but its
+# default, which may follow, and `+` adds a variable or replaces it, in the form of the other files.
+# 
+# FunDB's own
+all	+	fundb_compatibility	g	enum	mysql9.7	mysql9.7,mysql8.0,mariadb
+all	+	fundb_lock_mode	b	enum	PESSIMISTIC	LOCAL,OPTIMISTIC,PESSIMISTIC
+all	+	fundb_index_texts	b	flag	1
+all	+	fundb_long_transactions	g	flag	0
+all	+	fundb_long_transactions_max_history	g	int	10737418240	1048576 9223372036854775807 1
+# 
+# What the server says about itself
+all	=	version_comment	FunDB, a MySQL-compatible layer on FoundationDB
+all	=	license	Apache-2.0
+all	=	version_compile_os	Linux
+all	=	version_compile_machine	x86_64
+all	=	version_compile_zlib	
+all	=	version_with_update	
+all	=	build_id	
+all	=	version_malloc_library	
+all	=	version_source_revision	
+all	=	version_ssl_library	
+all	=	server_uid	
+all	=	lower_case_table_names	0
+all	=	system_time_zone	UTC
+all	=	default_storage_engine	FoundationDB
+all	=	default_tmp_storage_engine	FoundationDB
+all	=	max_allowed_packet	67108864
+all	=	performance_schema	1
+all	=	information_schema_stats_expiry	0
+all	=	secure_file_priv	\N
+all	=	have_ssl	DISABLED
+all	=	have_query_cache	NO
+all	=	have_profiling	NO
+all	=	have_dynamic_loading	NO
+all	=	port	0
+all	=	bind_address	
+all	=	mysqlx_bind_address	
+all	=	mysqlx_port	0
+all	=	admin_port	0
+all	=	log_error	stderr
+all	=	tmpdir	/tmp
+all	=	query_cache_size	0
+all	=	sql_big_selects	1
+all	=	log_bin	0
+all	=	gtid_executed	
+all	+	timestamp	sh	float	0	0 4294967295
+mariadb	+	sql_log_bin	s	flag	1
+mariadb	+	binlog_format	bh	enum	ROW	MIXED,STATEMENT,ROW
+# 
+# These would change results or what is stored, and have no effect yet
+all	!	auto_increment_increment
+all	!	auto_increment_offset
+all	!	div_precision_increment
+all	!	insert_id
+all	!	rand_seed1
+all	!	rand_seed2
+all	!	sql_auto_is_null
+all	!	sql_require_primary_key
+all	!	sql_generate_invisible_primary_key
+all	!	sql_safe_updates
+all	!	sql_quote_show_create
+all	!	explicit_defaults_for_timestamp
+all	!	windowing_use_high_precision
+all	!	lc_time_names
+all	!	lc_messages
+all	!	default_collation_for_utf8mb4
+all	!	collation_database
+all	!	character_set_database
+all	!	init_connect
+all	!	mandatory_roles
+all	!	activate_all_roles_on_login
+all	!	partial_revokes
+all	!	default_table_encryption
+all	!	table_encryption_privilege_check
+all	!	authentication_policy
+all	!	offline_mode
+all	!	session_track_gtids
+all	!	session_track_transaction_info
+all	!	resultset_metadata
+all	!	show_create_table_verbosity
+all	!	show_create_table_skip_secondary_engine
+all	!	print_identified_with_as_hex
+all	!	enable_cascade_triggers
+all	!	restrict_fk_on_non_standard_key
+all	!	innodb_ft_server_stopword_table
+all	!	innodb_ft_user_stopword_table
+all	!	innodb_ft_enable_stopword
+all	!	innodb_ft_aux_table
+all	!	ft_boolean_syntax
+all	!	updatable_views_with_limit
+all	!	low_priority_updates
+all	!	use_secondary_engine
+all	!	terminology_use_previous
+all	!	local_infile
+all	!	event_scheduler
+all	!	log_bin_trust_function_creators
+all	!	require_row_format
+all	!	password_history
+all	!	password_reuse_interval
+all	!	password_require_current
+all	!	default_password_lifetime
+all	!	check_proxy_users
+all	!	binlog_row_metadata	FULL
+all	!	binlog_row_value_options
+all	!	binlog_transaction_compression
+all	!	binlog_checksum
+all	!	binlog_row_image
+all	!	binlog_format
+all	!	gtid_mode
+all	!	enforce_gtid_consistency
+all	!	gtid_next
+all	!	gtid_purged
+all	!	server_id
+all	!	pseudo_replica_mode
+all	!	pseudo_slave_mode
+all	!	tls_version
+all	!	tls_ciphersuites
+all	!	ssl_ca
+all	!	ssl_capath
+all	!	ssl_cert
+all	!	ssl_cipher
+all	!	ssl_crl
+all	!	ssl_crlpath
+all	!	ssl_key
+all	!	admin_ssl_ca
+all	!	admin_ssl_capath
+all	!	admin_ssl_cert
+all	!	admin_ssl_cipher
+all	!	admin_ssl_crl
+all	!	admin_ssl_crlpath
+all	!	admin_ssl_key
+all	!	admin_tls_ciphersuites
+all	!	admin_tls_version
+all	!	explain_format
+all	!	explain_json_format_version
+all	!	min_examined_row_limit
+all	!	check_constraint_checks
+all	!	system_versioning_asof
+all	!	system_versioning_alter_history
+all	!	system_versioning_insert_history
+all	!	sql_if_exists
+all	!	path
+all	!	default_regex_flags
+all	!	old
+all	!	old_mode
+all	!	new_mode
+all	!	old_passwords
+all	!	enforce_storage_engine
+all	!	standard_compliant_cte
+all	!	character_set_collations
+all	!	mhnsw_default_distance
+all	!	mhnsw_default_m
+all	!	mhnsw_ef_search
+all	!	gtid_slave_pos
+all	!	gtid_binlog_state
+all	!	gtid_domain_id
+all	!	gtid_seq_no
+all	!	skip_replication
+all	!	skip_parallel_replication
+all	!	redirect_url
+all	!	secure_auth
+all	!	strict_password_validation
+all	!	column_compression_zlib_level
+all	!	column_compression_threshold
+all	!	innodb_force_primary_key
+all	!	innodb_encrypt_tables
+all	!	innodb_compression_default
+all	!	query_cache_type
+all	!	max_password_errors
+all	!	idle_transaction_timeout
+all	!	idle_readonly_transaction_timeout
+all	!	idle_write_transaction_timeout
+all	!	wsrep_on
+all	!	innodb_read_only
+all	!	transaction_allow_batching
+all	!	select_into_disk_sync
+#
+# What FunDB has of MariaDB in all modes
+mysql	+	innodb_snapshot_isolation	b	flag	0
+mysql	+	max_statement_time	b	float	0	0 31536000

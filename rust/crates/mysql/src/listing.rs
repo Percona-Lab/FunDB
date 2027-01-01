@@ -10,7 +10,7 @@ use crate::query::{Source, SourceColumn, What};
 use crate::scope::Binder;
 use crate::stats::tables;
 use crate::types::Type;
-use crate::variables::{DEFAULT_COLLATION, Vars};
+use crate::variables::{DEFAULT_COLLATION, Vars, tables as settings};
 use fundb_collate::Collation;
 use fundb_engine::Result;
 use fundb_parser::{ShowStmt, ShowStmtType};
@@ -155,7 +155,12 @@ const TABLES: [(&str, Make); 15] = [
 ];
 
 /// The tables of `performance_schema`.
-const PERFORMANCE: [(&str, Make); 6] = [
+const PERFORMANCE: [(&str, Make); 11] = [
+    ("global_variables", settings::global_variables),
+    ("session_variables", settings::session_variables),
+    ("variables_info", settings::info),
+    ("variables_metadata", settings::metadata),
+    ("persisted_variables", settings::persisted),
     (tables::DIGESTS, tables::digests),
     ("table_io_waits_summary_by_table", tables::table_uses),
     ("table_io_waits_summary_by_index_usage", tables::index_uses),

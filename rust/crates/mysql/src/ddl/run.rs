@@ -45,8 +45,9 @@ impl Session {
             return Err(not_supported(s));
         }
         self.may_write()?;
-        self.commit().await?;
         let db = self.server.db.clone();
+        self.vars.may_change(&*db.catalog().await?)?;
+        self.commit().await?;
         let n = match s {
             Stmt::CreateDatabase(x) => {
                 let name = x.name.o().as_str();

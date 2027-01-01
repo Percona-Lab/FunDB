@@ -133,6 +133,7 @@ impl Handler for Connection {
         let user = String::from_utf8_lossy(login.user);
         let link = self.link.clone();
         let end = Arc::new(move || link.hang_up(None));
+        self.server.refresh().await.map_err(told)?;
         let (host, mut address) = (self.host(), self.host());
         if let Some(a) = self.link.from() {
             address += &format!(":{}", a.port());
@@ -199,7 +200,7 @@ impl Handler for Connection {
     }
 
     async fn reset(&mut self) -> Result<(), Error> {
-        self.session()?.reset().map_err(told)
+        self.session()?.reset().await.map_err(told)
     }
 
     fn statistics(&mut self) -> String {

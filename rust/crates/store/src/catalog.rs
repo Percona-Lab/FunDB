@@ -965,6 +965,15 @@ stored! {
         since: Moment,
     }
 
+    /// The global value of a system variable.
+    Setting {
+        /// `\N` for NULL, or the text that the front end makes of it.
+        value: String,
+        /// When and by whom it was set.
+        time: Moment,
+        user: String,
+    }
+
     /// Settings of long and large transactions.
     Long {
         on: bool,
