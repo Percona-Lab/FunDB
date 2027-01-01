@@ -397,13 +397,48 @@ fn extreme(b: &mut Build, args: Vec<Expr>, largest: bool) -> Result<Expr> {
     for a in &args[1..] {
         t = t.merge(a.t);
     }
-    if args.iter().any(|a| a.t.is_time()) && !t.is_time() {
-        return Err(crate::error::unsupported(
-            "GREATEST and LEAST of dates and other values",
-        ));
+    let f = if largest { most::<true> } else { most::<false> };
+    let has = |k: Kind| args.iter().any(|a| a.t.kind == k);
+    let dates = has(Kind::Date) || has(Kind::Datetime);
+    let only_times = args
+        .iter()
+        .all(|a| a.t.is_time() || a.t.kind == Kind::Time || a.t.is_null());
+    if dates && !only_times {
+        // Other values are read as dates, and the result is the text of one.
+        let t = match has(Kind::Datetime) {
+            true => Type::of(Kind::Datetime).scale(args.iter().fold(0, |n, a| n.max(a.t.scale))),
+            false => Type::of(Kind::Date),
+        };
+        let t = if args.iter().all(|a| a.t.not_null) {
+            t.always()
+        } else {
+            t
+        };
+        let args = args
+            .into_iter()
+            .map(|a| super::clock::as_date(b, a, t, false));
+        let e = b.strict(t, f, args.collect());
+        return Ok(b.as_text(e));
+    }
+    if has(Kind::Time) && !only_times {
+        t = Type {
+            collation: b.text,
+            not_null: t.not_null,
+            ..Type::of(Kind::String).length(t.chars())
+        };
+    }
+    if t.kind == Kind::Decimal {
+        let args = args.into_iter().map(|a| b.given(a, t)).collect();
+        let e = b.strict(t, f, args);
+        return Ok(b.strict(t, all_digits, vec![e, Expr::info(t.scale as i64)]));
     }
     let args = args.into_iter().map(|a| b.given(a, t)).collect();
-    Ok(b.strict(t, if largest { most::<true> } else { most::<false> }, args))
+    Ok(b.strict(t, f, args))
+}
+
+/// A DECIMAL with as many digits after the point as its type has.
+pub fn all_digits<'a>(_: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(decimal::rescale(&a[0], a[1].n as u8, arena))
 }
 
 fn most<'a, const LARGEST: bool>(

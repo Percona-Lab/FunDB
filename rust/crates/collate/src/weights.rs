@@ -213,3 +213,34 @@ pub fn equal(a: &[u8], b: &[u8], c: Collation) -> bool {
         _ => compare(a, b, c) == Ordering::Equal,
     }
 }
+
+/// Appends the weights by which texts are compared, as WEIGHT_STRING() of MySQL shows them: two
+/// bytes each with zeros between the levels, or three for each character of a collation by code.
+pub fn append_weights(out: &mut Vec<u8>, s: &[u8], c: Collation) {
+    let levels = match c {
+        Collation::Binary => return out.extend_from_slice(s),
+        Collation::BinaryPad => {
+            let mut rest = s;
+            while let Some((c, n)) = decode_char(rest) {
+                out.extend_from_slice(&c.to_be_bytes()[1..]);
+                rest = &rest[n..];
+            }
+            return;
+        }
+        Collation::CaseSensitive => 3,
+        Collation::IgnoreCaseOnly => 2,
+        Collation::IgnoreCase | Collation::IgnoreCasePad => 1,
+    };
+    for level in 0..levels {
+        if level > 0 {
+            out.extend_from_slice(&[0, 0]);
+        }
+        let mut weights = Weights::new(s, level);
+        loop {
+            match weights.next() {
+                0 => break,
+                w => out.extend_from_slice(&w.to_be_bytes()),
+            }
+        }
+    }
+}
