@@ -144,20 +144,21 @@ type source struct {
 	times         *timeRange   // of FOR SYSTEM_TIME
 	definition    *store.Table // of which expressions are part of, without table
 	derived       *block
-	virtual       func(*execution, []bool) ([]store.Row, error) // computed rows; only the columns marked are needed
-	round         *cte                                          // the recursive WITH that this reads the last round of
-	compute       func(*execution, *env) ([]store.Row, error)   // computed rows, given the enclosing block's env
-	function      string                                        // that computes the rows, for EXPLAIN
-	joined        bool                                          // derived from a join; its columns belong to different tables
-	shared        bool                                          // derived is used in several places and has to run once only
-	columns       []int                                         // of a view that is being changed: its columns in the table
-	twice         bool                                          // the view has columns twice or subqueries, which rules out INSERT
-	checks        []*expr                                       // WITH CHECK OPTION
-	number        int                                           // in its block, for a part of a join view
-	view          *store.Table                                  // what derived comes from
-	guards        []*guard                                      // of the table, preceded by those of the views that it is part of
-	joinView      *store.Table                                  // the join view that is being changed and that the table is a part of
-	parts         []member                                      // of a UNION or the like, for EXPLAIN
+	virtual       func(*execution, []bool) ([]store.Row, error)                          // computed rows; only the columns marked are needed
+	some          func(*execution, []bool, func(*store.Table) bool) ([]store.Row, error) // see listing
+	round         *cte                                                                   // the recursive WITH that this reads the last round of
+	compute       func(*execution, *env) ([]store.Row, error)                            // computed rows, given the enclosing block's env
+	function      string                                                                 // that computes the rows, for EXPLAIN
+	joined        bool                                                                   // derived from a join; its columns belong to different tables
+	shared        bool                                                                   // derived is used in several places and has to run once only
+	columns       []int                                                                  // of a view that is being changed: its columns in the table
+	twice         bool                                                                   // the view has columns twice or subqueries, which rules out INSERT
+	checks        []*expr                                                                // WITH CHECK OPTION
+	number        int                                                                    // in its block, for a part of a join view
+	view          *store.Table                                                           // what derived comes from
+	guards        []*guard                                                               // of the table, preceded by those of the views that it is part of
+	joinView      *store.Table                                                           // the join view that is being changed and that the table is a part of
+	parts         []member                                                               // of a UNION or the like, for EXPLAIN
 	// isLateral tells that derived reads the sources in lateral, which are
 	// before it in FROM.
 	isLateral bool

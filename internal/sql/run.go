@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tidb/pkg/parser/opcode"
 
 	"github.com/Percona-Lab/FunDB/internal/fdb"
 	"github.com/Percona-Lab/FunDB/internal/store"
@@ -477,6 +478,11 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 	case src.round != nil:
 		return r.env.lastRound(src.round), nil
 	case src.virtual != nil:
+		if src.some != nil {
+			if wanted := r.tablesWanted(src); wanted != nil {
+				return src.some(r.env.execution, src.used, wanted)
+			}
+		}
 		return src.virtual(r.env.execution, src.used)
 	case src.compute != nil:
 		return src.compute(r.env.execution, outer)
@@ -498,6 +504,44 @@ func (r *running) derive(src *source) (rows []store.Row, err error) {
 		return r.env.keep(vals)
 	})
 	return rows, err
+}
+
+// tablesWanted tells from conditions such as TABLE_SCHEMA = 'a' which tables a source in
+// information_schema is asked about, nil: all. The conditions are still to be checked.
+func (r *running) tablesWanted(src *source) func(*store.Table) bool {
+	n := slices.Index(r.sources, src)
+	names := map[string][]string{} // by column
+	for _, c := range src.where {
+		for _, k := range c.keys {
+			if k.src != n || k.op != opcode.EQ || len(k.cols) != 1 || k.deps != 0 {
+				continue
+			}
+			column := src.cols[k.cols[0]].name
+			if _, known := names[column]; known || column != "TABLE_SCHEMA" && column != "TABLE_NAME" {
+				continue
+			}
+			list := []string{}
+			for _, v := range k.vals {
+				one, err := v[0].eval(r.env)
+				if err != nil || one.K != store.String {
+					list = nil
+					break
+				}
+				list = append(list, one.S)
+			}
+			if list != nil {
+				names[column] = list
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	in := func(name, column string) bool {
+		list, known := names[column]
+		return !known || slices.ContainsFunc(list, func(one string) bool { return store.CompareText(one, name, store.IgnoreCasePad) == 0 })
+	}
+	return func(t *store.Table) bool { return in(t.Schema, "TABLE_SCHEMA") && in(t.Name, "TABLE_NAME") }
 }
 
 // match returns those rows of a source read once that can join the current

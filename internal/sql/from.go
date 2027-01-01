@@ -413,7 +413,7 @@ func (s *scope) addSource(n *ast.TableSource) (err error) {
 			if s.changing != "" && s.outer == nil {
 				return s.access.deniedSchema("information_schema")
 			}
-			src.schema, src.virtual, src.cols, s.volatile = "information_schema", v.rows, v.cols, true
+			src.schema, src.virtual, src.some, src.cols, s.volatile = "information_schema", v.rows, v.some, v.cols, true
 			src.asWritten = strings.HasPrefix(x.Name.L, "role_") || strings.HasSuffix(x.Name.L, "able_roles") || x.Name.L == "enabled_roles"
 			break
 		} else if name := strings.ToLower(x.Name.O); strings.EqualFold(schema, "performance_schema") && s.changing == "" && settingTable.MatchString(name) {
