@@ -77,6 +77,8 @@ pub struct Binder<'s> {
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
+    /// How many views are around the present place.
+    pub nested: usize,
     /// How many queries have INTO.
     pub intos: usize,
     /// The name without a table that was last found nowhere, and how deep it was.
@@ -478,7 +480,16 @@ impl Binder<'_> {
         }
     }
 
+    /// A table that is none of a view.
     pub fn table(&mut self, n: &TableName) -> Result<Arc<Table>> {
+        let t = self.table_or_view(n)?;
+        match t.def.view {
+            Some(_) => Err(unsupported("changes of views")),
+            None => Ok(t),
+        }
+    }
+
+    fn table_or_view(&mut self, n: &TableName) -> Result<Arc<Table>> {
         let schema = match (n.schema.is_empty(), &self.schema) {
             (true, None) => return Err(error(1046, "No database selected")),
             (true, Some(s)) => s.to_string(),
@@ -495,9 +506,6 @@ impl Binder<'_> {
             return Err(error(1049, format!("Unknown database '{schema}'")));
         };
         let t = t.clone();
-        if t.def.view.is_some() {
-            return Err(unsupported("views"));
-        }
         if !n.partition_names.is_empty() {
             return Err(unsupported("PARTITION (...)"));
         }
@@ -619,7 +627,10 @@ impl Binder<'_> {
                     s.alias = alias.into();
                     return Ok(s);
                 }
-                let t = self.table(n)?;
+                let t = self.table_or_view(n)?;
+                if let Some(v) = &t.def.view {
+                    return self.view(&t, v, &alias);
+                }
                 check_hints(&n.index_hints, &t, &alias)?;
                 self.source_of(&t, &alias)
             }

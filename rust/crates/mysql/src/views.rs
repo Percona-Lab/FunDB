@@ -1,0 +1,103 @@
+//! Views in queries: a view is a source with the query of its definition.
+
+use crate::error::{error, unsupported};
+use crate::query::{Block, Source, What};
+use crate::scope::{Binder, derived};
+use fundb_collate::Collation;
+use fundb_engine::{Error, Result};
+use fundb_parser::{Parser, ResultSet, Stmt, deep};
+use fundb_store::RowLock;
+use fundb_store::catalog::View;
+use fundb_store::table::Table;
+use std::sync::Arc;
+
+/// How many views may be within each other. Those that exist do not read themselves, but a view that
+/// one reads can have been made again since.
+const MOST_NESTED: usize = 64;
+
+/// The query of a view, or nothing if it cannot be read. It is kept with the definition.
+fn parsed(t: &Table, v: &View) -> Option<Arc<ResultSet>> {
+    let parse = || {
+        let query = match Parser::new().parse_one(v.query.as_bytes()).ok()? {
+            Stmt::Select(x) => ResultSet::Select(x),
+            Stmt::SetOpr(x) => ResultSet::SetOpr(x),
+            _ => return None,
+        };
+        Some(Arc::new(query))
+    };
+    let kept = t.parsed.get_or_init(|| Arc::new(parse()));
+    kept.downcast_ref::<Option<Arc<ResultSet>>>()?.clone()
+}
+
+/// Errors that say that the query of a view does not fit what is there now.
+fn is_outdated(e: &Error) -> bool {
+    let code = crate::error::sent(e).code;
+    matches!(
+        code,
+        1046 | 1049 | 1052 | 1054 | 1109 | 1146 | 1176 | 1305 | 1356 | 1630
+    )
+}
+
+fn invalid(t: &Table) -> Error {
+    let text = format!(
+        "View '{}.{}' references invalid table(s) or column(s) or function(s) or definer/invoker of \
+         view lack rights to use them",
+        t.schema, t.name
+    );
+    error(1356, text)
+}
+
+/// Locks the rows that a view reads as those of the query that reads the view.
+fn lock(b: &mut Block, lock: RowLock, guard: bool) {
+    (b.locking, b.lock, b.guard) = (true, lock, guard);
+    for s in b.sources.iter_mut().filter(|s| s.view.is_some()) {
+        if let What::Derived(parts) = &mut s.what {
+            parts
+                .iter_mut()
+                .for_each(|p| deep(|| self::lock(&mut p.block, lock, guard)));
+        }
+    }
+}
+
+impl Binder<'_> {
+    /// A view as a source.
+    pub fn view(&mut self, t: &Arc<Table>, v: &View, alias: &str) -> Result<Source> {
+        if self.nested == MOST_NESTED {
+            return Err(unsupported("this many views within each other"));
+        }
+        let query = parsed(t, v).ok_or_else(|| invalid(t))?;
+        // It sees its own database, and nothing of what is around it.
+        let schema = self.schema.replace(v.schema.as_str().into());
+        let text = self.build.text;
+        self.build.text = Collation::named(&v.collation).unwrap_or(text);
+        let with = std::mem::take(&mut self.with);
+        let closed = self
+            .scopes
+            .iter_mut()
+            .map(|s| std::mem::replace(&mut s.closed, true));
+        let closed: Vec<bool> = closed.collect();
+        let (notes, lost) = (self.notes.len(), self.lost.take());
+        self.nested += 1;
+        let names: Vec<_> = v.columns.iter().map(|c| c.as_str().into()).collect();
+        let done = deep(|| self.query(&query))
+            .map(|p| self.even(p))
+            .and_then(|p| derived(alias, p, &names));
+        self.nested -= 1;
+        self.notes.truncate(notes);
+        (self.schema, self.build.text, self.with, self.lost) = (schema, text, with, lost);
+        for (s, c) in self.scopes.iter_mut().zip(closed) {
+            s.closed = c;
+        }
+        let mut source = done.map_err(|e| if is_outdated(&e) { invalid(t) } else { e })?;
+        source.schema = t.schema.as_str().into();
+        source.view = Some(t.clone());
+        let around = &self.scope().block;
+        let (locking, how, guard) = (around.locking, around.lock, around.guard);
+        if let (true, What::Derived(parts)) = (locking, &mut source.what) {
+            parts
+                .iter_mut()
+                .for_each(|p| lock(&mut p.block, how, guard));
+        }
+        Ok(source)
+    }
+}
