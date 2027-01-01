@@ -118,6 +118,17 @@ Rust has no garbage collector, but memory can still leak (cycles of `Arc`, tasks
   has to become flat.
 * **Limit test:** queries and results much larger than the limit, many at once. The process must stay below its limit and alive.
 
+## Tests that find mistakes stay
+
+A way of testing that finds a mistake becomes part of the suite, not only the case that it found:
+
+* **The case** becomes a fixed test that fails without the fix. Cases from random tests keep their seed.
+* **The idea** (random statements compared with MySQL, random changes of tables while others write, processes that get killed, little time or memory, a busy
+  machine) becomes a part of the long regression, [test/regression](../test/regression). Each run takes a new seed, prints it, and can be repeated with it.
+  A short run of the same test with a fixed seed belongs to the quick tests.
+* Ask where else the idea applies: what found mistakes in one part is tried on the others.
+* Differences that are mistakes of MySQL or MariaDB are written down with the reason, so that the comparison stays free of known noise.
+
 ## Rules
 
 * Same behaviour first, including error numbers and texts. Something that looks wrong in Go is written down and not changed silently.
