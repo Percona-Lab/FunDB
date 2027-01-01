@@ -193,6 +193,7 @@ third_party         the FoundationDB submodule, never changed
 9. **MySQL's answer counts,** including the type of result columns, error codes and texts. Ask a server, not memory.
 10. **Passwords appear nowhere,** neither in logs nor in `SHOW PROCESSLIST`, nor in the text kept of a statement.
 11. **Nothing under another license comes into the repository.** MySQL's and WordPress' tests are GPL and are downloaded when they run.
+12. **Incompatible changes go into the [changelog](../CHANGELOG.md#incompatible-changes)** in the same commit: whatever older servers cannot read or maintain, and whatever needs data to be written or loaded again. The format may change freely otherwise, as long as FunDB is experimental.
 
 ## Recipes
 
