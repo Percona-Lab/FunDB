@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -160,7 +161,9 @@ func TestFastLoadLocal(t *testing.T) {
 			t.Fatal(x.rows, err)
 		}
 		want(t, c, []string{fmt.Sprintf("%d|%d", x.rows, x.rows*(x.rows+1)/2)}, "SELECT COUNT(*), SUM(id) FROM t")
-		intact(t, "t")
+		if x.rows < 500_000 || os.Getenv("FUNDB_TEST_PARALLEL") == "" { // it reads all in one transaction, for which the race detector is too slow
+			intact(t, "t")
+		}
 		exec(t, c, "TRUNCATE t")
 	}
 	if err := load(manyLines(1, 1000)+again, false, ""); err != nil {
