@@ -22,16 +22,32 @@ pub struct LookupJoin {
     pub pipe: Pipe,
 }
 
-impl Node for LookupJoin {
-    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+impl LookupJoin {
+    fn with<'p>(&'p self, left: Box<dyn Step + 'p>) -> Result<Box<dyn Step + 'p>> {
         Ok(Box::new(State {
             node: self,
-            left: self.left.start(run)?,
+            left,
             chunk: None,
             next: 0,
             reads: VecDeque::new(),
             matches: Matches::default(),
         }))
+    }
+}
+
+impl Node for LookupJoin {
+    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        let left = self.left.start(run)?;
+        self.with(left)
+    }
+
+    fn start_on<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        rows: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
+        let left = self.left.start_on(run, rows)?;
+        self.with(left)
     }
 
     fn name(&self) -> &'static str {

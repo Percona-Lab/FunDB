@@ -134,3 +134,55 @@ async fn a_calendar_that_is_longer_than_the_sales() {
     assert!(n <= 12_000 + 20_000 + 1000, "{n}");
     c.is(sql, &["3600|900"]).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_number_of_rows_decides() {
+    let server = server("either").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE b (id INT PRIMARY KEY, name VARCHAR(20), g INT, KEY (g));
+         INSERT INTO b WITH RECURSIVE n AS (SELECT 0 i UNION ALL SELECT i+1 FROM n WHERE i<999)
+             SELECT i, CONCAT('b', i), i FROM n;
+         CREATE TABLE a (id INT PRIMARY KEY, k INT, b INT);
+         INSERT INTO a SELECT x.id*1000+y.id, IF(x.id<5, -1, y.id), y.id FROM b x JOIN b y WHERE x.id<6;
+         CREATE TABLE k (v INT); INSERT INTO k VALUES (-1)",
+    )
+    .await;
+    // Nobody knows before which k it is: one of 5,000 rows, or one of a single row.
+    let (all, b) = (6000, 1000);
+    for (of, joined, left, missing) in [("MIN(v)", 5000, 5000, 0), ("MAX(v)+8", 1, 1, 0)] {
+        let few = if joined == 1 { 4 } else { b };
+        for (sql, result) in [
+            ("SELECT COUNT(name) FROM a JOIN b ON a.b=b.id WHERE", joined),
+            ("SELECT COUNT(*) FROM a LEFT JOIN b ON a.b=b.g WHERE", left),
+            (
+                "SELECT COUNT(*) FROM a WHERE NOT EXISTS (SELECT * FROM b WHERE a.b=b.g AND b.id>=0) AND",
+                missing,
+            ),
+        ] {
+            let sql = format!("{sql} k = (SELECT {of} FROM k)");
+            let n = read(&mut c, &sql).await;
+            assert!(n <= all + few + 1, "{sql}: {n}");
+            c.is(&sql, &[&result.to_string()]).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn texts_joined_with_numbers() {
+    let server = server("texts").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE a (id INT PRIMARY KEY, c VARCHAR(5));
+         CREATE TABLE b (id INT PRIMARY KEY, d DOUBLE, f FLOAT, i INT, n DECIMAL(5,2));
+         INSERT INTO a VALUES (1,'1'),(2,'0'),(3,'2.5'),(4,NULL),(5,'1e0');
+         INSERT INTO b VALUES (1,1,1,1,1),(2,0,0,0,0),(3,2.5,2.5,2,2.5)",
+    )
+    .await;
+    for (column, third) in [("d", "3|3"), ("f", "3|3"), ("i", ""), ("n", "3|3")] {
+        let sql = format!("SELECT a.id, b.id FROM a JOIN b ON c={column} ORDER BY a.id");
+        let mut right = vec!["1|1", "2|2", third, "5|1"];
+        right.retain(|r| !r.is_empty());
+        c.is(&sql, &right).await;
+    }
+}

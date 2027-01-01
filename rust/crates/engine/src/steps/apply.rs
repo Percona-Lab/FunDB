@@ -36,16 +36,36 @@ pub struct Apply {
     pub pipe: Pipe,
 }
 
-impl Node for Apply {
-    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+impl Apply {
+    fn with<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        below: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
         Ok(Box::new(State {
             node: self,
-            below: self.below.start(run)?,
+            below,
             known: Index::default(),
             results: vec![],
             texts: 0,
             charge: Charge::new(&run.account),
         }))
+    }
+}
+
+impl Node for Apply {
+    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        let below = self.below.start(run)?;
+        self.with(run, below)
+    }
+
+    fn start_on<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        rows: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
+        let below = self.below.start_on(run, rows)?;
+        self.with(run, below)
     }
 
     fn name(&self) -> &'static str {
@@ -208,14 +228,34 @@ pub struct Member {
     pub pipe: Pipe,
 }
 
-impl Node for Member {
-    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+impl Member {
+    fn with<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        below: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
         Ok(Box::new(Members {
             node: self,
-            below: self.below.start(run)?,
+            below,
             set: None,
             charge: Charge::new(&run.account),
         }))
+    }
+}
+
+impl Node for Member {
+    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        let below = self.below.start(run)?;
+        self.with(run, below)
+    }
+
+    fn start_on<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        rows: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
+        let below = self.below.start_on(run, rows)?;
+        self.with(run, below)
     }
 
     fn name(&self) -> &'static str {

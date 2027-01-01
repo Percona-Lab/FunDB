@@ -34,10 +34,10 @@ pub struct Project {
     pub take: Vec<Operand>,
 }
 
-impl Node for Through {
-    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+impl Through {
+    fn with<'p>(&'p self, below: Box<dyn Step + 'p>) -> Result<Box<dyn Step + 'p>> {
         Ok(Box::new(State {
-            below: self.below.start(run)?,
+            below,
             pipe: Some(&self.pipe),
             counts: self.counts,
             count: match self.counts {
@@ -46,6 +46,22 @@ impl Node for Through {
             },
             take: &[],
         }))
+    }
+}
+
+impl Node for Through {
+    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        let below = self.below.start(run)?;
+        self.with(below)
+    }
+
+    fn start_on<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        rows: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
+        let below = self.below.start_on(run, rows)?;
+        self.with(below)
     }
 
     fn name(&self) -> &'static str {

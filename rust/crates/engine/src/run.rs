@@ -16,6 +16,15 @@ pub trait Node: Send + Sync {
     /// Makes what one run of the step needs.
     fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>>;
 
+    /// The same for a step that has a `Left` as its lower end, which these rows take the place of.
+    fn start_on<'p>(
+        &'p self,
+        _: &mut Run<'_>,
+        _: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
+        Err(Error::Plan("a step that cannot go on with rows"))
+    }
+
     /// A name for EXPLAIN and for tests.
     fn name(&self) -> &'static str;
 

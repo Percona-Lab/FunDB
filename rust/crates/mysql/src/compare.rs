@@ -643,7 +643,16 @@ pub fn keys(b: &Build, l: &Expr, r: &Expr) -> Option<(Expr, Expr)> {
                 Kind::String => l.t.collation == r.t.collation,
                 _ => false,
             };
-    same.then_some((l, r))
+    // The numbers that texts stand for are of several kinds.
+    let double = |e: Expr| match e.t.kind {
+        Kind::Float if e.column().is_none() => b.strict(e.t, doubled, vec![e]),
+        _ => e,
+    };
+    same.then(|| (double(l), double(r)))
+}
+
+fn doubled<'a>(_: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
+    Ok(Value::float(a[0].as_float()))
 }
 
 /// A value whose key, as the engine makes it, is the same for equal values: decimals need the same

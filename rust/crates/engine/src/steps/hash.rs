@@ -28,11 +28,15 @@ pub struct HashJoin {
     pub pipe: Pipe,
 }
 
-impl Node for HashJoin {
-    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+impl HashJoin {
+    fn with<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        left: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
         Ok(Box::new(State {
             node: self,
-            left: self.left.start(run)?,
+            left,
             right: Some(self.right.start(run)?),
             kept: Kept::new(run),
             chunk: None,
@@ -40,6 +44,22 @@ impl Node for HashJoin {
             follow: NOBODY,
             matches: Matches::default(),
         }))
+    }
+}
+
+impl Node for HashJoin {
+    fn start<'p>(&'p self, run: &mut Run<'_>) -> Result<Box<dyn Step + 'p>> {
+        let left = self.left.start(run)?;
+        self.with(run, left)
+    }
+
+    fn start_on<'p>(
+        &'p self,
+        run: &mut Run<'_>,
+        rows: Box<dyn Step + 'p>,
+    ) -> Result<Box<dyn Step + 'p>> {
+        let left = self.left.start_on(run, rows)?;
+        self.with(run, left)
     }
 
     fn name(&self) -> &'static str {

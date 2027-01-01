@@ -54,6 +54,7 @@ const RARELY: u32 = 10_000;
 const OFTEN: Duration = Duration::from_secs(60);
 /// So many measurements are kept, and the one in the middle counts.
 const KEPT: usize = 5;
+const FIRST: usize = 3;
 /// Plans are made again if something takes so many times longer or shorter than before.
 const MUCH: f64 = 2.0;
 
@@ -88,12 +89,27 @@ impl Speed {
         pairs.any(|(a, b)| a > b * MUCH || b > a * MUCH)
     }
 
-    /// For each part, the one in the middle.
+    /// What is possible of it: what is done beside others costs no more than on its own, and a row
+    /// of a long range no more than one that is read by its key. More than that means that the
+    /// machine was busy with something else.
+    fn possible(self) -> Speed {
+        let point = self.point.min(self.trip);
+        Speed {
+            point,
+            range: self.range.min(self.trip),
+            fetch: self.fetch.min(self.trip),
+            scan: self.scan.min(point / ROW),
+            ..self
+        }
+    }
+
+    /// For each part, the one in the middle, or the faster one of two there: what disturbs makes
+    /// everything slower.
     fn middle(list: &VecDeque<Speed>) -> Speed {
         let of = |i: usize| {
             let mut all: Vec<f64> = list.iter().map(|s| s.parts()[i]).collect();
             all.sort_by(f64::total_cmp);
-            all[all.len() / 2]
+            all[(all.len() - 1) / 2]
         };
         let [trip, point, range, fetch, scan, compute] = std::array::from_fn(of);
         Speed {
@@ -116,15 +132,21 @@ impl Speeds {
         self.state().next.is_none_or(|n| n <= Instant::now())
     }
 
-    fn add(&self, new: Option<Speed>, took: Duration) {
+    /// Adds measurements, with how long each took.
+    fn add(&self, all: Vec<(Option<Speed>, Duration)>) {
         let mut state = self.state();
-        let early = new.is_some() && state.last.len() + 1 < KEPT;
-        let wait = OFTEN.max(took * RARELY);
-        state.next = (!early).then(|| Instant::now() + wait);
-        let Some(new) = new else { return };
-        state.last.push_back(new);
-        if state.last.len() > KEPT {
+        let took: Duration = all.iter().map(|m| m.1).sum();
+        let (before, tried) = (state.last.len(), all.len());
+        let new = all.into_iter().filter_map(|m| m.0);
+        state.last.extend(new.map(Speed::possible));
+        let came = state.last.len() - before;
+        let early = came == tried && state.last.len() < KEPT;
+        state.next = (!early).then(|| Instant::now() + OFTEN.max(took * RARELY));
+        while state.last.len() > KEPT {
             state.last.pop_front();
+        }
+        if came == 0 {
+            return;
         }
         let now = Speed::middle(&state.last);
         if state.used.is_none_or(|used| used.differs(&now)) {
@@ -144,11 +166,19 @@ impl Database {
         self.0.speeds.edition.load(Relaxed)
     }
 
-    /// Measures with a table, if it is large enough.
+    /// Measures with a table, if it is large enough: several times if it is the first time, so
+    /// that no plan depends on a single moment.
     pub(crate) async fn measure(&self, t: &Arc<Table>) {
-        let begin = Instant::now();
-        let new = self.measured(t).await.ok().flatten();
-        self.0.speeds.add(new, begin.elapsed());
+        let mut all = vec![];
+        loop {
+            let begin = Instant::now();
+            let new = self.measured(t).await.ok().flatten();
+            all.push((new, begin.elapsed()));
+            if new.is_none() || all.len() == FIRST || self.speed().is_some() {
+                break;
+            }
+        }
+        self.0.speeds.add(all);
     }
 
     async fn measured(&self, table: &Arc<Table>) -> Result<Option<Speed>> {
@@ -301,20 +331,46 @@ mod tests {
             compute: 1.0,
         };
         let used = || s.state().used.map(|s| s.trip);
-        s.add(None, fast);
+        s.add(vec![(None, fast)]);
         assert_eq!((used(), s.is_due()), (None, false));
         for (trip, now) in [
             (100.0, 100.0),
-            (100.0, 100.0),
             (900.0, 100.0),
             (120.0, 100.0),
+            (900.0, 100.0),
         ] {
-            s.add(Some(of(trip)), fast);
+            s.add(vec![(Some(of(trip)), fast)]);
             assert_eq!(used(), Some(now));
         }
         for _ in 0..3 {
-            s.add(Some(of(300.0)), fast);
+            s.add(vec![(Some(of(300.0)), fast)]);
         }
         assert_eq!((used(), s.edition.load(Relaxed)), (Some(300.0), 2));
+    }
+
+    #[test]
+    fn a_busy_moment_has_limits() {
+        // Measured while the machine compiled something.
+        let busy = Speed {
+            trip: 9412.0,
+            point: 3.48,
+            range: 3.03,
+            fetch: 105.0,
+            scan: 14.86,
+            compute: 0.91,
+        };
+        assert_eq!(busy.possible().scan, 3.48 / ROW);
+        let other = Speed {
+            trip: 200.0,
+            fetch: 900.0,
+            point: 10.0,
+            scan: 0.8,
+            ..busy
+        };
+        assert_eq!(other.possible(), Speed { fetch: 200.0, ..other });
+        let s = Speeds::default();
+        s.add([busy, other, other].map(|s| (Some(s), OFTEN)).into());
+        let used = s.state().used;
+        assert_eq!(used, Some(Speed { fetch: 200.0, ..other }));
     }
 }

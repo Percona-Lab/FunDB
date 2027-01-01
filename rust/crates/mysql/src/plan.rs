@@ -449,6 +449,9 @@ impl Planner<'_> {
         for (i, c) in choices.into_iter().enumerate() {
             let (n, reads) = (c.source, &reads[c.source]);
             let mut next = match (stage, &c.how) {
+                (Some(s), _) if c.other.is_some() && !early => {
+                    self.either(s, b, &c, (&all, &on[n]), reads)?
+                }
                 (stage, How::Each) => self.each(stage, b, n)?,
                 (None, How::Values) => {
                     all.extend(&on[n]);
@@ -994,6 +997,45 @@ impl Planner<'_> {
             of.push(stage.compute(if l.deps & 1 << c.source != 0 { &l } else { &r })?);
         }
         Ok(stage.wrap(|below| Box::new(steps::Distinct { below, of })))
+    }
+
+    /// Joins a source in one of two ways, as the number of the rows before it is known only when
+    /// they are there.
+    fn either(
+        &mut self,
+        stage: Stage,
+        b: &Block,
+        c: &Choice,
+        with: (&[&Expr], &[Expr]),
+        reads: &BTreeSet<u32>,
+    ) -> Result<Stage> {
+        let mut go_on = |stage: Stage, how: &How, path: &Option<Path>| match how {
+            How::Each => self.each(Some(stage), b, c.source),
+            _ => {
+                let c = Choice {
+                    how: how.clone(),
+                    path: path.clone(),
+                    other: None,
+                    ..*c
+                };
+                self.join(stage, b, &c, with, reads)
+            }
+        };
+        let Some(other) = &c.other else {
+            return go_on(stage, &c.how, &c.path);
+        };
+        let width = Rc::default();
+        let one = go_on(stage.branch(&width), &c.how, &c.path)?;
+        let two = go_on(stage.branch(&width), &other.how, &other.path)?;
+        let (few, many) = match c.how {
+            How::Once(_) => (two, one),
+            _ => (one, two),
+        };
+        let same = |(l, o): (&Leaf, &Operand)| few.layout.at.get(l) == Some(o);
+        if many.layout.at.iter().all(same) {
+            return Ok(stage.either((few, many), other.most, width));
+        }
+        go_on(stage, &c.how, &c.path)
     }
 
     /// Joins a source to the rows of those before it. `on` is its own condition.

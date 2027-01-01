@@ -104,6 +104,12 @@ impl Layout {
         self.held.clear();
     }
 
+    /// Has the free registers begin where those of another one do too.
+    pub fn beside(&mut self, other: &Layout) {
+        self.next = self.next.max(other.next);
+        self.width = self.width.max(other.width);
+    }
+
     pub fn next(&self) -> Reg {
         self.next
     }

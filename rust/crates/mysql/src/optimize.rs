@@ -78,6 +78,8 @@ impl Default for Costs {
 
 /// How many sets of sources of one size are followed.
 const BEAM: usize = 128;
+/// How many rows a step collects to choose a join by their number.
+const MOST_COLLECTED: f64 = 16_384.0;
 /// The size of an entry of an index about which nothing is known, and of a row.
 const ENTRY: f64 = 60.0;
 const ROW: f64 = 150.0;
@@ -110,6 +112,17 @@ pub struct Choice<'e> {
     /// Estimates: the rows that are there after it, and the cost up to there.
     pub rows: f64,
     pub cost: f64,
+    /// Another way, if the number of rows before it decides which one is faster.
+    pub other: Option<Other<'e>>,
+}
+
+/// A way to join a source besides the one that was chosen: one of them is `How::Once`, and is the
+/// faster one for more than `most` rows.
+#[derive(Clone)]
+pub struct Other<'e> {
+    pub path: Option<Path<'e>>,
+    pub how: How<'e>,
+    pub most: usize,
 }
 
 /// How a block is read.
@@ -186,6 +199,52 @@ struct Way {
     last: usize,
     sorted: bool,
     grouped: bool,
+    /// There is one row at most.
+    single: bool,
+}
+
+/// A way to join a source to the rows before it.
+struct Offer<'e> {
+    start: f64,
+    /// The cost for each row, which only so many rows have at most.
+    each: f64,
+    most: f64,
+    path: Option<Path<'e>>,
+    how: How<'e>,
+}
+
+impl Default for Offer<'_> {
+    fn default() -> Self {
+        Offer::new(0.0, 0.0, f64::INFINITY, None, How::Each)
+    }
+}
+
+impl<'e> Offer<'e> {
+    fn new(start: f64, each: f64, most: f64, path: Option<Path<'e>>, how: How<'e>) -> Offer<'e> {
+        Offer {
+            start,
+            each,
+            most,
+            path,
+            how,
+        }
+    }
+
+    /// Makes this the other way besides the best one, if a number of rows that can be waited for
+    /// tells which one is faster.
+    fn beside(self, best: &Offer) -> Option<Other<'e>> {
+        let (each, once) = match self.how {
+            How::Once(_) => (best, &self),
+            _ => (&self, best),
+        };
+        let most = (once.start - each.start) / (each.each - once.each);
+        let fits = most >= 1.0 && most < each.most && most <= MOST_COLLECTED;
+        (fits && matches!(&once.how, How::Once(keys) if !keys.is_empty())).then_some(Other {
+            path: self.path,
+            how: self.how,
+            most: most as usize,
+        })
+    }
 }
 
 /// Whether a condition can be checked where its sources are joined.
@@ -265,6 +324,7 @@ impl<'e> Optimizer<'e> {
                 reverse,
                 rows: 1.0,
                 cost: 0.0,
+                other: None,
             }],
             sorted,
             grouped,
@@ -742,7 +802,7 @@ impl<'e> Optimizer<'e> {
         }) = stands
         {
             return if matches!(role, Role::Value(..)) {
-                rows
+                rows * self.with_value(n, bound)
             } else {
                 rows / 2.0
             };
@@ -754,8 +814,26 @@ impl<'e> Optimizer<'e> {
             None => matches,
             Some(Role::Exists) => j.found,
             Some(Role::Missing) => (1.0 - j.found).max(0.01),
-            Some(Role::Value(..)) => 1.0,
+            Some(Role::Value(..)) => self.with_value(n, bound),
         }
+    }
+
+    /// The share of the rows that the conditions leave which the value of a subquery decides.
+    fn with_value(&self, n: usize, bound: Deps) -> f64 {
+        let here = |e: &&&Expr| {
+            is_plain(e) && e.deps & 1 << n != 0 && e.deps & SOURCES & !(bound | 1 << n) == 0
+        };
+        let share = |e: &&Expr| {
+            let of = e.deps & SOURCES & !(1 << n);
+            let of = of.is_power_of_two().then(|| of.trailing_zeros());
+            match of.map(|i| (i, &self.block.sources[i as usize].what)) {
+                Some((i, What::Table(t))) => {
+                    self.known.facts(i, t, &[(0, *e)]).share([0].into_iter())
+                }
+                _ => crate::estimate::guess(e),
+            }
+        };
+        self.conditions.iter().filter(here).map(share).product()
     }
 
     /// The expressions of this block whose values a subquery gets.
@@ -815,20 +893,22 @@ impl<'e> Optimizer<'e> {
             reverse,
             rows: a.kept,
             cost,
+            other: None,
         };
-        let way = |start, flow, sorted, grouped| Way {
+        let way = |single, start, flow, sorted, grouped| Way {
             rows: a.kept,
             start,
             flow,
             last: 0,
             sorted,
             grouped,
+            single,
         };
         let What::Table(t) = &self.block.sources[n].what else {
             let cost = self.sizes[n].1;
             return f(
                 choice(None, false, cost),
-                way(cost, 0.0, self.order.is_empty(), false),
+                way(false, cost, 0.0, self.order.is_empty(), false),
             );
         };
         let own = |(_, e): &(usize, &Expr)| e.deps & SOURCES & !(1 << n) == 0;
@@ -836,9 +916,10 @@ impl<'e> Optimizer<'e> {
         for (p, cost) in self.ways(n, t, &a.facts, &only) {
             let (sorted, grouped, reverse) = self.brought(&p, t, n as u32);
             let total = self.costs.trip + cost;
+            let single = p.unique && !has_list(&p);
             f(
                 choice(Some(p), reverse, total),
-                way(self.costs.trip, cost, sorted, grouped),
+                way(single, self.costs.trip, cost, sorted, grouped),
             );
         }
     }
@@ -854,6 +935,7 @@ impl<'e> Optimizer<'e> {
                 reverse: false,
                 rows,
                 cost,
+                other: None,
             };
             let way = Way {
                 rows,
@@ -862,6 +944,7 @@ impl<'e> Optimizer<'e> {
                 last: 0,
                 sorted: false,
                 grouped: false,
+                single: false,
             };
             (choice, way)
         };
@@ -888,16 +971,19 @@ impl<'e> Optimizer<'e> {
     /// The best way to join a source to those before it.
     fn join(&self, n: usize, bound: Deps, w: &Way) -> (Choice<'e>, Way) {
         let (c, rows) = (self.costs, self.rows_after(n, bound, w.rows));
-        let mut best = (f64::INFINITY, 0.0);
-        let (mut path, mut how) = (None, How::Each);
-        let mut offer = |cost: (f64, f64), p: Option<&Path<'e>>, h: &dyn Fn() -> How<'e>| {
-            if cost.0 + cost.1 < best.0 + best.1 {
-                (best, path, how) = (cost, p.cloned(), h());
+        let stands = self.stands(n);
+        // The cheapest way that does something for each row, and reading the source once.
+        let (mut each, mut once): (Option<Offer>, Option<Offer>) = (None, None);
+        let runs = |o: &Offer| w.rows.min(o.most);
+        let total = |o: &Offer| o.start + runs(o) * o.each;
+        let mut offer = |o: Offer<'e>| {
+            if each.as_ref().is_none_or(|old| total(&o) < total(old)) {
+                each = Some(o);
             }
         };
-        let stands = self.stands(n);
+        let all = f64::INFINITY;
         if self.block.sources[n].needs() != 0 {
-            offer((0.0, w.rows * self.sizes[n].1), None, &|| How::Expand);
+            offer(Offer::new(0.0, self.sizes[n].1, all, None, How::Expand));
         } else if stands.is_none_or(|s| s.once) {
             let (a, j) = (self.about(n), self.joined(n, bound));
             let pairs = if j.hashed.is_empty() {
@@ -906,34 +992,43 @@ impl<'e> Optimizer<'e> {
                 a.kept * j.share
             };
             let probe = if j.hashed.is_empty() { 0.0 } else { c.probe };
-            let (own, once) = &a.alone;
-            let cost = (once + a.kept * c.build, w.rows * (probe + pairs * c.check));
-            offer(cost, own.as_ref(), &|| How::Once(j.hashed.clone()));
-            for (p, each) in &j.lookups {
-                offer((c.trip, w.rows * each), Some(p), &|| How::Lookup);
+            let (own, cost) = &a.alone;
+            let (start, one) = (cost + a.kept * c.build, probe + pairs * c.check);
+            let how = How::Once(j.hashed.clone());
+            once = Some(Offer::new(start, one, all, own.clone(), how));
+            for (p, cost) in &j.lookups {
+                offer(Offer::new(c.trip, *cost, all, Some(p.clone()), How::Lookup));
             }
         }
         if let Some(s) = stands.filter(|s| s.each.is_some()) {
             let inputs = self.inputs(s);
             let runs = match inputs.is_empty() {
                 true => 1.0,
-                false => w.rows.min(self.combinations(inputs.into_iter())),
+                false => self.combinations(inputs.into_iter()),
             };
-            offer((0.0, runs * self.each[n]), None, &|| How::Each);
+            offer(Offer::new(0.0, self.each[n], runs, None, How::Each));
         }
+        let (best, other) = match (each, once) {
+            (Some(e), Some(o)) if total(&e) < total(&o) => (e, Some(o)),
+            (e, Some(o)) => (o, e),
+            (e, None) => (e.unwrap_or_default(), None),
+        };
+        let unique = |p: &Path| p.unique && !has_list(p);
         let way = Way {
             rows,
-            start: w.start + best.0,
-            flow: w.flow + best.1,
+            start: w.start + best.start,
+            flow: w.flow + runs(&best) * best.each,
+            single: w.single && (stands.is_some() || best.path.as_ref().is_some_and(unique)),
             ..*w
         };
         let choice = Choice {
             source: n,
-            path,
-            how,
-            reverse: false,
             rows,
+            reverse: false,
             cost: way.start + way.flow,
+            other: other.filter(|_| !w.single).and_then(|o| o.beside(&best)),
+            path: best.path,
+            how: best.how,
         };
         (choice, way)
     }

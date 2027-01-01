@@ -168,16 +168,15 @@ async fn large_table() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
     assert!(db.speed_edition() > 0);
-    // One of many reads costs less than one on its own, and a row of a long range even less.
-    assert!(
-        speed.trip > speed.point && speed.trip > speed.fetch,
-        "{speed:?}"
-    );
-    assert!(
-        speed.point > speed.scan * fundb_store::speed::ROW,
-        "{speed:?}"
-    );
-    assert!(speed.compute > 0.0, "{speed:?}");
+    let all = [
+        speed.trip,
+        speed.point,
+        speed.range,
+        speed.fetch,
+        speed.scan,
+        speed.compute,
+    ];
+    assert!(all.iter().all(|n| *n > 0.0), "{speed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

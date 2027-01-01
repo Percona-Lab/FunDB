@@ -2,8 +2,10 @@
 
 use crate::emit::Layout;
 use crate::expr::Expr;
-use fundb_engine::steps::{Counts, Through};
+use fundb_engine::steps::{Counts, Either, Left, Through};
 use fundb_engine::{Node, Operand, Pipe, Program, Result, Work};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Makes a step that gives its rows this many registers and does this work on them.
 type Make = Box<dyn FnOnce(usize, Pipe) -> Box<dyn Node>>;
@@ -39,6 +41,50 @@ impl Stage {
             width,
             layout: self.layout,
         }
+    }
+
+    /// Begins a way to go on with these rows. `width` collects how many registers they need.
+    pub fn branch(&self, width: &Rc<Cell<usize>>) -> Stage {
+        let width = width.clone();
+        Stage::new(self.layout.clone(), move |w, pipe| {
+            width.set(width.get().max(w));
+            if pipe.is_empty() {
+                return Box::new(Left);
+            }
+            Box::new(Through {
+                below: Box::new(Left),
+                pipe,
+                counts: Counts::No,
+            })
+        })
+    }
+
+    /// Goes on in one of two ways that began with `branch`: the second one if there are more than
+    /// `most` rows. Both have put what the second one has into the same registers.
+    pub fn either(
+        self,
+        (few, many): (Stage, Stage),
+        most: usize,
+        needed: Rc<Cell<usize>>,
+    ) -> Stage {
+        let mut layout = many.layout.clone();
+        layout.beside(&few.layout);
+        Stage::new(layout, move |width, pipe| {
+            let node = |s: Stage| {
+                let mut work = s.work;
+                work.extend(pipe.0.iter().cloned());
+                (s.make)(width, Pipe(work))
+            };
+            let (few, many) = (node(few), node(many));
+            let width = needed.get();
+            Box::new(Either {
+                below: (self.make)(width, Pipe(self.work)),
+                width,
+                few,
+                many,
+                most,
+            })
+        })
     }
 
     /// Computes a value for all rows.
