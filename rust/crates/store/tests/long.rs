@@ -393,6 +393,26 @@ async fn definitions_of_the_past() {
     );
 }
 
+/// A statement that is alone begins again with the new definition. `indexes_while_others_write`
+/// found this with FUNDB_TEST_LONG.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn indexes_change_during_a_statement() {
+    let all = long_servers("during").await;
+    table(&all[0], "t", "(id INT PRIMARY KEY, v INT, KEY (v))").await;
+    let mut s = session(&all[0]);
+    s.ok("INSERT INTO t VALUES (1, 10), (2, 20)").await;
+    s.slow = TOO_LATE;
+    let other = async {
+        sleep(TOO_LATE / 2).await;
+        all[1].drop_index(("s", "t"), "v").await.unwrap();
+    };
+    let (done, ()) = tokio::join!(s.run("UPDATE t SET v=v+1 WHERE v>0"), other);
+    done.unwrap();
+    assert!(s.again > 0);
+    let rows = s.rows("SELECT * FROM t ORDER BY id").await;
+    assert_eq!(show_rows(&rows), "1 11; 2 21");
+}
+
 /// The option is turned off and on, and what is too old is forgotten.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_ends() {

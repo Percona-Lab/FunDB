@@ -20,6 +20,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use std::time::Instant;
 
 pub type Row = Vec<OwnedValue>;
@@ -526,6 +527,8 @@ pub struct Session {
     savepoints: Vec<(String, Mark)>,
     /// How often a statement had to run again.
     pub again: usize,
+    /// How long the next statement takes longer, before it ends for the first time.
+    pub slow: Duration,
 }
 
 pub fn level(words: &str) -> Level {
@@ -572,6 +575,7 @@ impl Session {
             },
             savepoints: vec![],
             again: 0,
+            slow: Duration::ZERO,
         }
     }
 
@@ -719,6 +723,7 @@ impl Session {
             loop {
                 let c = r.catalog().clone();
                 let done = execute(t, &c, Parser { rest: sql }, level, &mut ids).await;
+                tokio::time::sleep(std::mem::take(&mut self.slow)).await;
                 if let Some(v) = t.leave(&mut r, done).await? {
                     return Ok(v);
                 }
@@ -1050,7 +1055,7 @@ pub async fn create(db: &Database, name: &str, sql: &str) -> Result<(), Failure>
     match db.create_schema("s", &catalog::Schema::default()).await {
         Ok(()) if early() => {
             db.change_long(|l| l.on = true).await?;
-            tokio::time::sleep(std::time::Duration::from_millis(5300)).await;
+            tokio::time::sleep(Duration::from_millis(5300)).await;
         }
         Ok(()) | Err(Failure::SchemaExists) => {}
         Err(e) => return Err(e),
