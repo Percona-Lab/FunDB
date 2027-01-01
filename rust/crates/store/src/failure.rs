@@ -56,6 +56,8 @@ pub enum Failure {
     NotATable,
     /// A definition that cannot be read.
     Definition(Arc<str>),
+    /// What a front end has against a change of definitions.
+    Other(Arc<dyn std::error::Error + Send + Sync>),
 }
 
 /// A row that cannot be stored because another one has the same key.
@@ -141,6 +143,7 @@ impl fmt::Display for Failure {
                 return write!(f, "index {index} of {} refers to a missing row", t.name);
             }
             Failure::Definition(e) => return write!(f, "bad definition: {e}"),
+            Failure::Other(e) => return e.fmt(f),
             Failure::Stale => "a row has changed after the read version",
             Failure::LockTimeout => "lock wait timeout",
             Failure::NoWait => "the row is locked",

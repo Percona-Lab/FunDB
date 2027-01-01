@@ -67,6 +67,7 @@ pub mod datetime;
 pub mod ddl;
 pub mod decimal;
 pub mod failure;
+pub mod foreign;
 pub mod ids;
 pub mod index;
 mod isolation;

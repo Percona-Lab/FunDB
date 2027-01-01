@@ -1001,6 +1001,7 @@ impl Planner<'_> {
                 return Err(Error::Plan("a target that is no table"));
             };
             targets.push(Target {
+                link: 0,
                 table: table.clone(),
                 old: first_register(&stage.layout, i as u32, table)?,
                 new: 0,
@@ -1012,7 +1013,11 @@ impl Planner<'_> {
         }
         let below = stage.finish().node;
         Ok(Changing {
-            node: Box::new(steps::Delete { below, targets }),
+            node: Box::new(steps::Delete {
+                below,
+                targets,
+                links: None,
+            }),
             tables: vec![],
             unsafe_rows,
         })
@@ -1059,6 +1064,7 @@ impl Planner<'_> {
             }
             tables.push(table.clone());
             targets.push(Target {
+                link: 0,
                 table: table.clone(),
                 old,
                 new,
@@ -1072,7 +1078,11 @@ impl Planner<'_> {
         }
         let below = stage.finish().node;
         Ok(Changing {
-            node: Box::new(steps::Update { below, targets }),
+            node: Box::new(steps::Update {
+                below,
+                targets,
+                links: None,
+            }),
             tables,
             unsafe_rows: has_no_key(b, sources.iter().copied()),
         })
@@ -1210,6 +1220,7 @@ impl Planner<'_> {
         let below = stage.finish().node;
         Ok(Changing {
             node: Box::new(steps::Insert {
+                links: None,
                 below,
                 table: t.clone(),
                 row,

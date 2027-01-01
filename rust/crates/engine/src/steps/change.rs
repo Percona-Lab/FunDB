@@ -1,6 +1,7 @@
 //! Changes and removes rows that the steps below have read and locked.
 
 use super::insert::Warn;
+use super::links::{Links, Source};
 use crate::chunk::Chunk;
 use crate::error::Result;
 use crate::key::{Index, append};
@@ -30,6 +31,8 @@ pub struct Target {
     /// The columns that it sets, if another target is the same table. A row can be one of each
     /// then, and gets the values of all of them, those of the last one at last.
     pub sets: Option<Vec<u32>>,
+    /// The number of the table in `Links`, if there are any.
+    pub link: usize,
 }
 
 /// Changes of several targets that are the same table.
@@ -72,11 +75,16 @@ impl Joint {
     }
 
     /// Changes the rows.
-    async fn apply(&mut self, run: &mut Run<'_>, targets: &[Target]) -> Result<()> {
+    async fn apply(
+        &mut self,
+        run: &mut Run<'_>,
+        targets: &[Target],
+        links: Option<&Links>,
+    ) -> Result<()> {
         for (old, mut changes) in std::mem::take(&mut self.changes) {
             changes.sort_by_key(|c| c.0);
             let old: Vec<Value> = old.iter().map(OwnedValue::get).collect();
-            let mut now = old.clone();
+            let (mut now, mut updated) = (old.clone(), 0);
             for (n, set) in &changes {
                 let mut new = now.clone();
                 for (c, v) in set {
@@ -91,12 +99,19 @@ impl Joint {
                     continue;
                 }
                 now = new;
-                run.counts.updated += 1;
+                updated += 1;
             }
             if let Some((n, _)) = changes.first().filter(|_| now != old) {
-                let (txn, batch) = run.changes()?;
-                batch.update(txn, &targets[*n].table, &old, &now).await?;
+                let t = &targets[*n];
+                if let Some(links) = links {
+                    let done = links.apply(run, t.link, &old, Some(&now)).await?;
+                    updated *= done.unwrap_or_default();
+                } else {
+                    let (txn, batch) = run.changes()?;
+                    batch.update(txn, &t.table, &old, &now).await?;
+                }
             }
+            run.counts.updated += updated;
         }
         let (txn, batch) = run.changes()?;
         Ok(batch.checked(txn).await?)
@@ -165,6 +180,8 @@ impl Target {
 pub struct Update {
     pub below: Box<dyn Node>,
     pub targets: Vec<Target>,
+    /// What foreign keys demand.
+    pub links: Option<Box<Links>>,
 }
 
 impl Node for Update {
@@ -172,7 +189,7 @@ impl Node for Update {
         Ok(Box::new(State::new(
             run,
             &*self.below,
-            &self.targets,
+            (&self.targets, self.links.as_deref()),
             true,
         )?))
     }
@@ -190,6 +207,8 @@ impl Node for Update {
 pub struct Delete {
     pub below: Box<dyn Node>,
     pub targets: Vec<Target>,
+    /// What foreign keys demand.
+    pub links: Option<Box<Links>>,
 }
 
 impl Node for Delete {
@@ -197,7 +216,7 @@ impl Node for Delete {
         Ok(Box::new(State::new(
             run,
             &*self.below,
-            &self.targets,
+            (&self.targets, self.links.as_deref()),
             false,
         )?))
     }
@@ -212,8 +231,9 @@ impl Node for Delete {
 }
 
 struct State<'p> {
-    below: Box<dyn Step + 'p>,
+    below: Source<'p>,
     targets: &'p [Target],
+    links: Option<&'p Links>,
     seen: Vec<Index>,
     /// For each target the first one that is the same table.
     first: Vec<usize>,
@@ -226,13 +246,14 @@ impl<'p> State<'p> {
     fn new(
         run: &mut Run<'_>,
         below: &'p dyn Node,
-        targets: &'p [Target],
+        (targets, links): (&'p [Target], Option<&'p Links>),
         updates: bool,
     ) -> Result<State<'p>> {
         let place = |t: &Target| targets.iter().position(|o| Arc::ptr_eq(&o.table, &t.table));
         Ok(State {
-            below: below.start(run)?,
+            below: Source::new(below.start(run)?, links),
             targets,
+            links,
             seen: targets.iter().map(|_| Index::default()).collect(),
             first: targets.iter().filter_map(place).collect(),
             joint: targets.iter().map(|_| Joint::default()).collect(),
@@ -241,9 +262,49 @@ impl<'p> State<'p> {
         })
     }
 
+    /// Changes or removes rows of a target and what refers to them.
+    async fn linked(
+        &mut self,
+        run: &mut Run<'_>,
+        n: usize,
+        old: &[Value<'_>],
+        new: &[Value<'_>],
+    ) -> Result<()> {
+        let (t, Some(links)) = (&self.targets[n], self.links) else {
+            return Ok(());
+        };
+        let columns = t.table.def.columns.len();
+        // Of rows that can be refused one by one the others stay.
+        let step = match links.lenient {
+            true => columns,
+            false => old.len().max(1),
+        };
+        let mut new = new.chunks(step);
+        for old in old.chunks(step) {
+            let new = new.next();
+            if let (Some(l), Some(new)) = (&t.leave_out, new)
+                && t.is_taken(run, l, (old, new)).await?
+            {
+                continue;
+            }
+            let Some(done) = links.apply(run, t.link, old, new).await? else {
+                continue;
+            };
+            match self.updates {
+                true => run.counts.updated += done,
+                // Rows of other tables than the first one count even if they have gone before.
+                false if n > 0 => run.counts.deleted += (old.len() / columns) as u64,
+                false => run.counts.deleted += done,
+            }
+        }
+        Ok(())
+    }
+
     async fn rows(&mut self, run: &mut Run<'_>) -> Result<Option<Chunk>> {
         run.changes()?.1.later = self.updates;
         while let Some(mut chunk) = self.below.next(run).await? {
+            // With foreign keys the rows of each target, as they are and as they are to be.
+            let mut linked = vec![(vec![], vec![]); self.links.map_or(0, |_| self.targets.len())];
             for n in 0..chunk.selection.len() {
                 let i = chunk.selection[n];
                 for (n, t) in self.targets.iter().enumerate() {
@@ -255,6 +316,10 @@ impl<'p> State<'p> {
                     }
                     run.counts.found += 1;
                     if !self.updates {
+                        if let Some(l) = linked.get_mut(n) {
+                            l.0.extend_from_slice(old);
+                            continue;
+                        }
                         let (txn, batch) = run.changes()?;
                         batch.delete(txn, &t.table, old)?;
                         run.counts.deleted += 1;
@@ -278,6 +343,11 @@ impl<'p> State<'p> {
                         }
                         &stamped[..]
                     };
+                    if let Some(l) = linked.get_mut(n) {
+                        l.0.extend_from_slice(old);
+                        l.1.extend_from_slice(new);
+                        continue;
+                    }
                     if let Some(l) = &t.leave_out
                         && t.is_taken(run, l, (old, new)).await?
                     {
@@ -288,6 +358,9 @@ impl<'p> State<'p> {
                     run.counts.updated += 1;
                 }
             }
+            for (n, (old, new)) in linked.iter().enumerate() {
+                self.linked(run, n, old, new).await?;
+            }
             let (txn, batch) = run.changes()?;
             batch.checked(txn).await?;
             let seen: usize = self.seen.iter().map(Index::size).sum();
@@ -297,7 +370,7 @@ impl<'p> State<'p> {
             chunk.recycle(run.pool);
         }
         for j in self.joint.iter_mut().filter(|j| !j.changes.is_empty()) {
-            j.apply(run, self.targets).await?;
+            j.apply(run, self.targets, self.links).await?;
         }
         Ok(None)
     }

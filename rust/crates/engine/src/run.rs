@@ -93,6 +93,8 @@ pub struct Run<'r> {
     pub(crate) logs: Vec<Log>,
     /// The rows of queries that several steps read.
     pub(crate) shared: Vec<Option<Vec<Chunk>>>,
+    /// How often rows were changed because of foreign keys.
+    pub(crate) cascades: u64,
     /// It has had a turn before.
     pub(crate) turned: bool,
 }
@@ -119,6 +121,7 @@ impl<'r> Run<'r> {
             given: None,
             logs: vec![],
             shared: vec![],
+            cascades: 0,
             turned: false,
         }
     }

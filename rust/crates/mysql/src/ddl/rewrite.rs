@@ -7,6 +7,8 @@ pub const DEFAULT: &str = "\u{1}default";
 /// The same for what is said of the visibility of a column.
 pub const VISIBLE: &str = "\u{1}visible";
 pub const INVISIBLE: &str = "\u{1}invisible";
+/// What the name of a foreign key begins with if it is only that of its index.
+pub const INDEX_ONLY: char = '\u{1}';
 
 /// What ALTER VIEW begins with instead.
 const ALTERED: &[u8] = b"CREATE /*ALTER*/ OR REPLACE";
@@ -242,6 +244,19 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
             }
         }
         let here = depth == list as i32 && (alter || list);
+        if here
+            && t.is("FOREIGN")
+            && (i == item || all[i - 1].is_one(&["ADD", "CONSTRAINT"]))
+            && let Some(n) = index_of_foreign(&all[i + 1..])
+        {
+            let name = String::from_utf8_lossy(n.text);
+            let name = match n.kind {
+                Kind::Name => name[1..name.len() - 1].replace("\"\"", "\""),
+                _ => name.into_owned(),
+            };
+            put(n.at, n.at + n.text.len(), &format!("`{INDEX_ONLY}{name}`"));
+            changed = true;
+        }
         if !here || !column || i == item {
             continue;
         }
@@ -264,6 +279,13 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
     }
     out.extend_from_slice(&sql[done..]);
     Some(out)
+}
+
+/// The name of the index in what follows FOREIGN, if there is one.
+fn index_of_foreign<'s>(all: &[Token<'s>]) -> Option<Token<'s>> {
+    let words = ["KEY", "IF", "NOT", "EXISTS"];
+    let n = all.iter().find(|t| !t.is_one(&words))?;
+    (n.kind == Kind::Word || n.kind == Kind::Name).then_some(*n)
 }
 
 /// The number behind the last option of a name in a statement, if it has one.
@@ -309,6 +331,11 @@ mod tests {
                 "alter table t alter a set invisible, alter b set default (1), modify c int default (2)",
                 "alter table t alter a set DEFAULT '~invisible', alter b set default (1), \
                  modify c int CONSTRAINT `~default` CHECK  (2)",
+            ),
+            (
+                "create table t (a int, foreign key k (a) references p (a), constraint c foreign key `x` (a) references p (a))",
+                "create table t (a int, foreign key `~k` (a) references p (a), \
+                 constraint c foreign key `x` (a) references p (a))",
             ),
         ] {
             assert_eq!(to(from).as_deref(), Some(want));

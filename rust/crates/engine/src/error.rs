@@ -41,7 +41,21 @@ impl From<Failure> for Error {
         match e {
             Failure::Interrupted => Error::Stopped,
             Failure::Stored(fundb_store::Error::Memory) => Error::Memory("statement"),
+            Failure::Other(ref o) => match o.downcast_ref::<Error>() {
+                Some(own) => own.clone(),
+                None => Error::Store(Box::new(e)),
+            },
             e => Error::Store(Box::new(e)),
+        }
+    }
+}
+
+/// For what the store calls and hands back.
+impl From<Error> for Failure {
+    fn from(e: Error) -> Failure {
+        match e {
+            Error::Store(f) => *f,
+            e => Failure::Other(std::sync::Arc::new(e)),
         }
     }
 }

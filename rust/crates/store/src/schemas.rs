@@ -9,6 +9,7 @@ use crate::accounts::Accounts;
 use crate::catalog::{self, AccountName, Long};
 use crate::compress::Dictionaries;
 use crate::failure::{Failure, Result};
+use crate::foreign::Child;
 use crate::key;
 use crate::keys::{KeyRange, Keyspace};
 use crate::table::Table;
@@ -50,6 +51,8 @@ pub struct Catalog {
     pub(crate) own: Stamp,
     /// The tables and indexes that exist, see `has`.
     stored: OnceLock<HashSet<(i64, i64)>>,
+    /// The foreign keys that refer to each table, see `children`.
+    pub(crate) children: OnceLock<HashMap<(String, String), Vec<Child>>>,
 }
 
 impl Catalog {
@@ -258,6 +261,7 @@ impl Catalog {
             accounts: self.accounts.clone(),
             own,
             stored: OnceLock::new(),
+            children: OnceLock::new(),
         };
         // Schemas come before the tables in them.
         for some in keys.chunks(1000) {

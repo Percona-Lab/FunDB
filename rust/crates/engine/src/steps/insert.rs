@@ -2,9 +2,11 @@
 
 use crate::chunk::Chunk;
 use crate::context::Context;
-use crate::error::{Raised, Result};
+use crate::error::{Error, Raised, Result};
+use crate::memory::Charge;
 use crate::program::Reg;
 use crate::run::{Next, Node, Run, Step};
+use crate::steps::links::{Known, Links, Source};
 use fundb_store::table::Table;
 use fundb_store::{Access, Counter, Kind, Value, duplicate_of};
 use std::sync::Arc;
@@ -48,6 +50,8 @@ pub struct Insert {
     pub clash: Clash,
     /// Reads rows with all columns, for the rows in the way.
     pub access: Arc<Access>,
+    /// What foreign keys demand. The table is the first one there.
+    pub links: Option<Box<Links>>,
 }
 
 impl Node for Insert {
@@ -55,8 +59,10 @@ impl Node for Insert {
         run.numbers.again();
         Ok(Box::new(State {
             node: self,
-            below: self.below.start(run)?,
+            below: Source::new(self.below.start(run)?, self.links.as_deref()),
             stored: 0,
+            known: Known::default(),
+            charge: Charge::new(&run.account),
         }))
     }
 
@@ -71,9 +77,12 @@ impl Node for Insert {
 
 struct State<'p> {
     node: &'p Insert,
-    below: Box<dyn Step + 'p>,
+    below: Source<'p>,
     /// The rows that had to be looked up first so far.
     stored: u64,
+    /// Rows to which others refer, which were found.
+    known: Known,
+    charge: Charge,
 }
 
 /// How many rows are looked up ahead when rows can be in the way.
@@ -109,7 +118,7 @@ impl Insert {
     }
 }
 
-impl State<'_> {
+impl<'p> State<'p> {
     /// Gives the rows the numbers that they lack.
     async fn number(&mut self, run: &mut Run<'_>, chunk: &mut Chunk) -> Result<()> {
         let n = self.node;
@@ -185,8 +194,17 @@ impl State<'_> {
     ) -> Result<()> {
         let n = self.node;
         let columns = n.table.def.columns.len();
-        let (txn, batch) = run.changes()?;
         if let Clash::Fail = n.clash {
+            let bad = self.lacking(run, &rows).await?;
+            let (txn, batch) = run.changes()?;
+            if let Some(&(row, why)) = bad.first() {
+                // Other errors of the rows before come first.
+                if row > 0 {
+                    batch.insert(txn, &n.table, &rows[..row * columns]).await?;
+                    batch.checked(txn).await?;
+                }
+                return Err(Error::Raised(Box::new(why.clone())));
+            }
             batch.insert(txn, &n.table, &rows).await?;
             run.counts.inserted += (rows.len() / columns) as u64;
             let first = run.numbers.portions.first().map(|p| p.0);
@@ -196,17 +214,52 @@ impl State<'_> {
         }
         let width = more.len() / (rows.len() / columns).max(1);
         let mut more = (0..).map(|i| &more[i * width..(i + 1) * width]);
-        for rows in rows.chunks(columns * AHEAD) {
+        let entangled = n.links.as_ref().is_some_and(|l| l.entangled);
+        for rows in rows.chunks(columns * if entangled { 1 } else { AHEAD }) {
+            let bad = self.lacking(run, rows).await?;
+            let mut bad = bad.into_iter().peekable();
             if rows.len() > columns {
                 let (txn, batch) = run.changes()?;
                 batch.expect(txn, &n.table, rows).await?;
             }
-            for (row, more) in rows.chunks(columns).zip(&mut more) {
+            for (i, (row, more)) in rows.chunks(columns).zip(&mut more).enumerate() {
+                if let Some((_, why)) = bad.next_if(|b| b.0 == i) {
+                    if !n.links.as_ref().is_some_and(|l| l.lenient) {
+                        return Err(Error::Raised(Box::new(why.clone())));
+                    }
+                    run.cx.warn(why.code, why.text.clone());
+                    self.leave_out(run, row);
+                    self.stored += 1;
+                    continue;
+                }
                 self.store(run, row, more).await?;
                 self.stored += 1;
             }
         }
         Ok(())
+    }
+
+    /// The rows that refer to ones that do not exist.
+    async fn lacking(
+        &mut self,
+        run: &mut Run<'_>,
+        rows: &[Value<'_>],
+    ) -> Result<Vec<(usize, &'p Raised)>> {
+        let Some(links) = &self.node.links else {
+            return Ok(vec![]);
+        };
+        let bad = links.lacking(run, rows, &mut self.known).await?;
+        self.charge.set(self.known.size())?;
+        Ok(bad)
+    }
+
+    /// Counts a row that is not added. A warning says why.
+    fn leave_out(&self, run: &mut Run<'_>, row: &[Value<'_>]) {
+        run.cx.pass(u32::MAX);
+        run.counts.duplicates += 1;
+        if let Some((c, ..)) = self.node.auto {
+            run.numbers.last = Some(row[c as usize].n);
+        }
     }
 
     /// Whether a row is the same as the one that it replaces. Then there is nothing to do,
@@ -242,23 +295,26 @@ impl State<'_> {
             Clash::LeaveOut(warn) => {
                 conflicts[0].read(&n.access, &arena, &mut old)?;
                 warn(&mut run.cx, &duplicate_of(t, conflicts[0].part, &old, row));
-                run.cx.pass(u32::MAX);
-                run.counts.duplicates += 1;
-                if let Some((c, ..)) = n.auto {
-                    run.numbers.last = Some(row[c as usize].n);
-                }
+                self.leave_out(run, row);
             }
             Clash::Replace => {
                 conflicts[0].read(&n.access, &arena, &mut old)?;
-                if conflicts.len() == 1 && self.is_same(&old, row) {
+                // Others can refer to it.
+                let links = n.links.as_deref();
+                let links = links.filter(|l| !l.tables[0].children.is_empty());
+                if links.is_none() && conflicts.len() == 1 && self.is_same(&old, row) {
                     run.counts.inserted += 1;
                     self.note_last(run, row);
                     return Ok(());
                 }
                 for c in &conflicts {
                     c.read(&n.access, &arena, &mut old)?;
-                    let (txn, batch) = run.changes()?;
-                    batch.delete(txn, t, &old)?;
+                    if let Some(links) = links {
+                        links.apply(run, 0, &old, None).await?;
+                    } else {
+                        let (txn, batch) = run.changes()?;
+                        batch.delete(txn, t, &old)?;
+                    }
                     run.counts.deleted += 1;
                 }
                 let (txn, batch) = run.changes()?;
@@ -306,8 +362,14 @@ impl State<'_> {
         for (column, r) in &how.stamps {
             new[*column as usize] = all[*r as usize];
         }
-        let (txn, batch) = run.changes()?;
-        batch.update(txn, &self.node.table, old, &new).await?;
+        if let Some(links) = &self.node.links {
+            if links.apply(run, 0, old, Some(&new)).await?.is_none() {
+                return Ok(());
+            }
+        } else {
+            let (txn, batch) = run.changes()?;
+            batch.update(txn, &self.node.table, old, &new).await?;
+        }
         run.counts.updated += 1;
         self.note_last(run, &new);
         Ok(())

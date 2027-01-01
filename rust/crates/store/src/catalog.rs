@@ -604,6 +604,9 @@ stored! {
         view: Option<View>,
         sequence: Option<Sequence>,
         foreign_keys: Vec<ForeignKey>,
+        /// Counts how often foreign keys of other tables that refer to this one have changed, so
+        /// that whoever has used the definition notices.
+        kin: i64,
         /// Those with the same time and event run in this order.
         triggers: Vec<Trigger>,
         /// The rows are being copied to a new table.
@@ -1165,6 +1168,23 @@ impl Table {
             .iter()
             .chain(&self.fulltext)
             .find(|ix| equal_names(&ix.name, name))
+    }
+
+    /// A key that begins with these columns, in this order: nothing in it is the primary key, else
+    /// it is the position of an index.
+    pub fn leading(&self, columns: &[usize]) -> Option<Option<usize>> {
+        let n = columns.len();
+        let none = |desc: &[bool]| !desc.iter().take(n).any(|&d| d);
+        if self.primary_key.starts_with(columns) && none(&self.key_desc) {
+            return Some(None);
+        }
+        let begins = |ix: &Index| {
+            ix.state == IndexState::Public
+                && ix.prefixes.iter().take(n).all(|&p| p == 0)
+                && none(&ix.desc)
+                && ix.columns.starts_with(columns)
+        };
+        self.indexes.iter().position(begins).map(Some)
     }
 
     /// The columns that order the entries of an index.

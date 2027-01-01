@@ -12,6 +12,7 @@ use crate::access::Access;
 use crate::catalog::{self, Counting, Index, IndexState, LogCopy, Moment};
 use crate::database::Database;
 use crate::failure::{Duplicate, Failure, Result};
+use crate::foreign;
 use crate::key;
 use crate::keys::{KeyRange, Keyspace};
 use crate::row::READ_APART;
@@ -22,7 +23,7 @@ use crate::tuple::Pack;
 use crate::txn::{LARGEST, Txn, weigh};
 use crate::value::Value;
 use fundb_fdb as fdb;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -72,7 +73,7 @@ impl Ddl<'_> {
     }
 
     /// Begins again if somebody changes a definition meanwhile.
-    fn rely_on(&mut self, key: &[u8]) -> Result<()> {
+    pub(crate) fn rely_on(&mut self, key: &[u8]) -> Result<()> {
         Ok(self.t.tr.add_read_conflict_key(key)?)
     }
 
@@ -318,14 +319,29 @@ impl Database {
 
     /// Drops a schema with its tables and returns how many there were.
     pub async fn drop_schema(&self, name: &str) -> Result<usize> {
+        self.drop_schema_if(name, |_| Ok(())).await
+    }
+
+    /// The same if `may` does not object to it, which gets the present definitions.
+    pub async fn drop_schema_if(
+        &self,
+        name: &str,
+        mut may: impl FnMut(&Catalog) -> Result<()>,
+    ) -> Result<usize> {
         crate::change!(self, d, {
             let s = d.schema(name)?;
+            may(d.catalog())?;
             // Nobody may add a table meanwhile.
             let all = KeyRange::below(&key!(d.keyspace(), "m", "t", name));
             d.t.tr.add_read_conflict_range(&all.begin, &all.end)?;
             for t in s.tables.values() {
+                // A foreign key from elsewhere must not appear meanwhile.
+                let key = d.keyspace().table(name, &t.name);
+                d.rely_on(&key)?;
                 d.drop_table(t)?;
             }
+            let all: Vec<TableName> = s.tables.keys().map(|t| (name, &**t)).collect();
+            d.touch_parents(s.tables.values().map(|t| &*t.def), &all)?;
             // Its routines and events have to go here too.
             let key = d.keyspace().schema(name);
             d.put(&key, None)?;
@@ -342,6 +358,19 @@ impl Database {
         first: u64,
         replace: bool,
     ) -> Result<()> {
+        let may = |_: &Catalog| Ok(());
+        self.create_table_if(name, def, first, replace, may).await
+    }
+
+    /// The same if `may` does not object to it, which gets the present definitions.
+    pub async fn create_table_if(
+        &self,
+        name: TableName<'_>,
+        def: &catalog::Table,
+        first: u64,
+        replace: bool,
+        mut may: impl FnMut(&Catalog) -> Result<()>,
+    ) -> Result<()> {
         crate::change!(self, d, {
             d.schema(name.0)?;
             match d.table(name) {
@@ -353,6 +382,7 @@ impl Database {
                 Err(Failure::NoTable) => {}
                 Err(e) => return Err(e),
             }
+            may(d.catalog())?;
             let mut def = def.clone();
             for i in 0..def.indexes.len() {
                 let mut ix = def.indexes[i].clone();
@@ -366,13 +396,24 @@ impl Database {
                 let key = d.keyspace().auto_increment(def.id);
                 d.t.set(&key, Some(&first.to_be_bytes()));
             }
-            d.put_table(name, &def)
+            d.put_table(name, &def)?;
+            d.touch_parents([&def], &[name])
         })
     }
 
     /// Drops those of the tables that exist, and returns the others. Unless `if_exist`, it fails
     /// if there are any, and drops none.
     pub async fn drop_tables(&self, names: &[TableName<'_>], if_exist: bool) -> Result<Vec<usize>> {
+        self.drop_tables_if(names, if_exist, |_| Ok(())).await
+    }
+
+    /// The same if `may` does not object to it, which gets the present definitions.
+    pub async fn drop_tables_if(
+        &self,
+        names: &[TableName<'_>],
+        if_exist: bool,
+        mut may: impl FnMut(&Catalog) -> Result<()>,
+    ) -> Result<Vec<usize>> {
         crate::change!(self, d, {
             let (mut found, mut missing) = (vec![], vec![]);
             for (i, &name) in names.iter().enumerate() {
@@ -385,9 +426,11 @@ impl Database {
             if !missing.is_empty() && !if_exist {
                 return Err(Failure::NoTable);
             }
-            for t in found {
-                d.drop_table(&t)?;
+            may(d.catalog())?;
+            for t in &found {
+                d.drop_table(t)?;
             }
+            d.touch_parents(found.iter().map(|t| &*t.def), names)?;
             Ok(missing)
         })
     }
@@ -421,11 +464,21 @@ impl Database {
 
     /// Replaces a table by an empty one with the same definition.
     pub async fn truncate_table(&self, name: TableName<'_>) -> Result<()> {
+        self.truncate_table_if(name, |_| Ok(())).await
+    }
+
+    /// The same if `may` does not object to it, which gets the present definitions.
+    pub async fn truncate_table_if(
+        &self,
+        name: TableName<'_>,
+        mut may: impl FnMut(&Catalog) -> Result<()>,
+    ) -> Result<()> {
         crate::change!(self, d, {
             let old = d.table(name)?;
             if old.def.view.is_some() || old.def.sequence.is_some() {
                 return Err(Failure::NotATable);
             }
+            may(d.catalog())?;
             let mut def = (*old.def).clone();
             d.drop_table(&old)?;
             d.name_table(&mut def).await?;
@@ -433,36 +486,42 @@ impl Database {
         })
     }
 
-    /// Renames tables in order, all or none: from the first name to the second.
+    /// Renames tables in order, all or none: from the first name to the second. Foreign keys that
+    /// refer to them follow.
     pub async fn rename_tables(&self, names: &[(TableName<'_>, TableName<'_>)]) -> Result<()> {
         crate::change!(self, d, {
-            let mut now: HashMap<TableName, Option<Arc<catalog::Table>>> = HashMap::new();
+            let all: Vec<TableName> = names.iter().flat_map(|(a, b)| [*a, *b]).collect();
+            let mut now = d.children_of(&all)?;
             for &(from, to) in names {
                 d.schema(to.0)?;
-                for name in [from, to] {
-                    if now.contains_key(&name) {
+                let [old, new] = [from, to].map(|n| (n.0.to_string(), n.1.to_string()));
+                for (name, n) in [(from, &old), (to, &new)] {
+                    if now.contains_key(n) {
                         continue;
                     }
                     let t = match d.table(name) {
-                        Ok(t) => Some(t.def.clone()),
+                        Ok(t) => Some((*t.def).clone()),
                         Err(Failure::NoTable) => None,
                         Err(e) => return Err(e),
                     };
-                    now.insert(name, t);
+                    now.insert(n.clone(), t);
                 }
-                let Some(def) = now.insert(from, None).flatten() else {
+                let Some(def) = now.insert(old, None).flatten() else {
                     return Err(Failure::NoTable);
                 };
-                if now.insert(to, Some(def)).flatten().is_some() {
+                if now.insert(new, Some(def)).flatten().is_some() {
                     return Err(Failure::TableExists);
                 }
+                foreign::follow(&mut now, from, to);
             }
-            // Foreign keys, checks and triggers that have the names will follow here.
-            for (name, def) in now {
+            // Triggers that have the names will follow here.
+            let known: Vec<TableName> = now.keys().map(|(s, n)| (&s[..], &n[..])).collect();
+            d.touch_parents(now.values().flatten(), &known)?;
+            for ((schema, name), def) in &now {
                 match def {
-                    Some(def) => d.put_table(name, &def)?,
+                    Some(def) => d.put_table((schema, name), def)?,
                     None => {
-                        let key = d.keyspace().table(name.0, name.1);
+                        let key = d.keyspace().table(schema, name);
                         d.put(&key, None)?;
                     }
                 }
