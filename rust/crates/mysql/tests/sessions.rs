@@ -869,6 +869,33 @@ async fn sets_of_rows() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn into_variables() {
+    let server = server("into").await;
+    let mut c = client(&server);
+    c.run("CREATE DATABASE v; USE v; CREATE TABLE t (a INT PRIMARY KEY, b VARCHAR(5)); INSERT INTO t VALUES (1, 'x'), (2, 'y')")
+        .await;
+    c.run("SELECT a, b INTO @a, @b FROM t WHERE a = 1").await;
+    c.is("SELECT ROW_COUNT(), @a, @b", &["1|1|x"]).await;
+    c.run("SELECT a FROM t WHERE a = 9 INTO @a").await;
+    let none = "Warning|1329|No data - zero rows fetched, selected, or processed";
+    c.is("SHOW WARNINGS", &[none]).await;
+    c.run("PREPARE s FROM 'SELECT a FROM t WHERE b = ? UNION SELECT 9 LIMIT 1 INTO @c'; SET @y = 'y'; EXECUTE s USING @y")
+        .await;
+    c.is("SELECT @a, @c", &["1|2"]).await;
+    let cases = [
+        ("SELECT a FROM t INTO @a", 1172),
+        ("SELECT a, b FROM t INTO @a", 1222),
+        ("SELECT a INTO x FROM t", 1327),
+        ("SELECT a INTO @a FROM t INTO @b", 3953),
+        ("SELECT * FROM (SELECT 1 INTO @a) q", 3954),
+        ("SELECT 1 INTO @a UNION SELECT 2", 3954),
+    ];
+    for (sql, code) in cases {
+        c.fails(sql, code).await;
+    }
+}
+
 /// What is wrong with the text of a statement is told when it is prepared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notes_of_prepare() {

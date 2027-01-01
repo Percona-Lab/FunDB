@@ -602,6 +602,7 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         counted: false,
         notes: vec![],
         recursions: 0,
+        intos: 0,
         new_row: None,
         lost: None,
     }
@@ -685,6 +686,7 @@ fn make(
     let mut block = match task {
         Task::Query(q) => {
             let block = b.statement(q)?;
+            b.check_into(q, block.as_ref())?;
             Some(block.ok_or_else(|| unsupported("this statement"))?)
         }
         Task::Values(list) => Some(values(&mut b, list)?),
@@ -696,6 +698,7 @@ fn make(
                 Stmt::Delete(x) => b.delete(x)?,
                 _ => return Err(unsupported("this statement")),
             });
+            b.check_into(s, None)?;
             None
         }
     };
@@ -837,8 +840,10 @@ pub fn describe(
         }
         s => b.statement(s)?,
     };
+    b.check_into(s, block.as_ref())?;
+    let shown = block.filter(|_| crate::into::of(s).is_none());
     Ok(Described {
-        columns: block.as_ref().map(fields::of_block),
+        columns: shown.as_ref().map(fields::of_block),
         limits: b.limits,
         notes: b.notes,
     })

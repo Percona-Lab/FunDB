@@ -2116,6 +2116,8 @@ pub struct SelectIntoOption {
     pub file_name: Str,
     pub fields_info: Option<P<FieldsClause>>,
     pub lines_info: Option<P<LinesClause>>,
+    pub vars: Vec<ColumnNameOrUserVar>,
+    pub twice: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

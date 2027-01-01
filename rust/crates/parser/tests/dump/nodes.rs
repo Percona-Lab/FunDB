@@ -3696,10 +3696,17 @@ impl Dump for SelectIntoOption {
         f.field("FileName", &self.file_name);
         f.field("FieldsInfo", &self.fields_info);
         f.field("LinesInfo", &self.lines_info);
+        f.field("Vars", &self.vars);
+        f.field("Twice", &self.twice);
         o.close();
     }
     fn zero(&self) -> bool {
-        self.tp.zero() && self.file_name.zero() && self.fields_info.zero() && self.lines_info.zero()
+        self.tp.zero()
+            && self.file_name.zero()
+            && self.fields_info.zero()
+            && self.lines_info.zero()
+            && self.vars.zero()
+            && self.twice.zero()
     }
 }
 

@@ -331,9 +331,7 @@ impl Binder<'_> {
     }
 
     fn select_parts(&mut self, x: &SelectStmt, may_count: bool) -> Result<()> {
-        if x.select_into_opt.is_some() {
-            return Err(unsupported("SELECT ... INTO"));
-        }
+        self.intos += x.select_into_opt.is_some() as usize;
         crate::window::check(&x.window_specs)?;
         self.scope().named.specs = x.window_specs[..].into();
         let first = self.scopes.len() == 1;
