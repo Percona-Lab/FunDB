@@ -205,7 +205,7 @@ fn moment<'a>(cx: &mut Cx, _: &'a Arena, a: &[Value<'a>]) -> Result<Value<'a>> {
     let how = a[1].as_int();
     let mut us = match how & REAL {
         0 => front.now,
-        _ => crate::variables::clock(),
+        _ => crate::variables::clock() + cx.pause.as_micros() as i64,
     };
     if how & LOCAL != 0 {
         us = local(&front.zone, us);
