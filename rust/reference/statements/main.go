@@ -82,6 +82,10 @@ func main() {
 		q := k.make(g)
 		answers := make([]answer, len(all))
 		for i, s := range all {
+			if k.name == "define" {
+				answers[i] = s.runDefinition(q)
+				continue
+			}
 			if !k.changes {
 				answers[i] = s.run(q)
 				continue

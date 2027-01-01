@@ -165,14 +165,15 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
     };
     let constraint = |name: &str| format!("CONSTRAINT `{name}` CHECK ");
     let mut depth = 0;
+    let mut list = false; // in the parentheses around definitions
     let mut item = table + 1; // where the present one begins
     let (mut column, mut changed) = (false, false);
     for (i, t) in all.iter().enumerate().skip(table + 1) {
         let next = all.get(i + 1);
         if t.is_sign(b'(') {
             depth += 1;
-            if depth == 1 {
-                item = i + 1;
+            if depth == 1 && (!alter || all[i - 1].is_one(&["ADD", "COLUMN"])) {
+                (item, list) = (i + 1, true);
                 let query = |t: &Token| t.is_one(&["SELECT", "WITH", "VALUES"]);
                 if !alter && next.is_some_and(query) {
                     put(t.at, t.at, "AS ");
@@ -182,10 +183,13 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
             }
         } else if t.is_sign(b')') {
             depth -= 1;
-            if depth == 0 && !alter {
-                break; // what follows are options
+            if depth == 0 {
+                list = false;
+                if !alter {
+                    break; // what follows are options
+                }
             }
-        } else if t.is_sign(b',') && depth <= 1 {
+        } else if t.is_sign(b',') && depth == list as i32 {
             item = i + 1;
         }
         if i == item {
@@ -196,7 +200,7 @@ pub fn rewritten(sql: &[u8], ansi_quotes: bool, no_escapes: bool) -> Option<Vec<
                 column = !t.is_one(&NO_COLUMN);
             }
         }
-        let here = if alter { depth <= 1 } else { depth == 1 };
+        let here = depth == list as i32 && (alter || list);
         if !here || !column || i == item {
             continue;
         }
@@ -254,6 +258,11 @@ mod tests {
                 "ALTER TABLE t ADD (b int /*!80023 INVISIBLE */, index (b)), alter index x invisible, add index(a) invisible",
                 "ALTER TABLE t ADD (b int /*!80023 CONSTRAINT `~invisible` CHECK (1) */, index (b)), \
                  alter index x invisible, add index(a) invisible",
+            ),
+            (
+                "alter table t add index (a, b) invisible, add c enum('x','y') check (default(c)) invisible",
+                "alter table t add index (a, b) invisible, add c enum('x','y') check (default(c)) \
+                 CONSTRAINT `~invisible` CHECK (1)",
             ),
             (
                 "alter table t alter a set invisible, alter b set default (1), modify c int default (2)",
