@@ -67,6 +67,41 @@ pub(super) fn roles_within<'r>(
     out
 }
 
+/// An account with its active roles, which are the default ones if `roles` does not say.
+fn parts_of(all: &Accounts, name: &AccountName, roles: Option<&Vec<AccountName>>) -> Vec<Part> {
+    let Some(own) = all.get(name) else {
+        return vec![];
+    };
+    let active = roles.unwrap_or(&own.default_roles);
+    let held = active.iter().filter(|r| own.roles.contains_key(r));
+    let mut parts = vec![(name.clone(), own.clone())];
+    parts.extend(roles_within(all, held));
+    parts
+}
+
+/// The account of a definer, and whether there is one. Dumps of MySQL are full of root@localhost,
+/// while the first account here is root@'%'. So a user at localhost without an account of that
+/// name is the one at any host, as when that user logs in from there.
+pub fn definer(all: &Accounts, name: &str) -> (AccountName, bool) {
+    let name = AccountName::parse(name);
+    let any = AccountName {
+        user: name.user.clone(),
+        host: "%".into(),
+    };
+    match all.get(&name) {
+        None if name.host == "localhost" && all.get(&any).is_some() => (any, true),
+        own => {
+            let known = own.is_some();
+            (name, known)
+        }
+    }
+}
+
+pub fn lacks_definer(name: &AccountName) -> String {
+    let name = name.quoted();
+    format!("The user specified as a definer ({name}) does not exist")
+}
+
 /// An account that may do everything.
 pub fn administrator() -> Account {
     Account {
@@ -333,6 +368,15 @@ impl Guard {
             .denied_table(&named(set), &self.schema, &self.name)
     }
 
+    /// Whoever locks rows with FOR UPDATE must be allowed more than to read them.
+    pub fn need_to_lock(&self) -> Result<()> {
+        if self.has(p::UPDATE | p::DELETE | p::LOCK_TABLES, false) {
+            return Ok(());
+        }
+        let what = "SELECT with locking clause";
+        Err(self.rights.denied_table(what, &self.schema, &self.name))
+    }
+
     pub fn need_column(&self, set: u64, column: &str) -> Result<()> {
         if self.on_column(column) & set == set {
             return Ok(());
@@ -413,6 +457,26 @@ impl Access {
         &self.rights
     }
 
+    /// What the definer of a view may do.
+    pub fn definer(&self, name: &str, all: &Accounts) -> Result<Arc<Rights>> {
+        let (name, known) = definer(all, name);
+        if !known && self.is_fixed() {
+            return Ok(self.rights.clone());
+        }
+        if !known && self.rights.global() & p::SUPER != 0 {
+            return Err(error(1449, lacks_definer(&name)));
+        }
+        if !known {
+            // Who is no administrator does not learn which accounts there are.
+            let own = self.rights.name.quoted();
+            let text = format!("Access denied for user {own} (using password: YES)");
+            return Err(error(1045, text));
+        }
+        let parts = parts_of(all, &name, None);
+        let maria = self.rights.maria;
+        Ok(Arc::new(Rights::new(name, &self.from, parts, maria)))
+    }
+
     /// Whether they are not those of an account.
     pub fn is_fixed(&self) -> bool {
         self.of.is_none()
@@ -426,13 +490,7 @@ impl Access {
         }
         self.of = Some(all.clone());
         let name = self.rights.name.clone();
-        let mut parts = vec![];
-        if let Some(own) = all.get(&name) {
-            parts.push((name.clone(), own.clone()));
-            let active = self.roles.as_ref().unwrap_or(&own.default_roles);
-            let held = active.iter().filter(|r| own.roles.contains_key(r));
-            parts.extend(roles_within(all, held));
-        }
+        let parts = parts_of(all, &name, self.roles.as_ref());
         let same = |a: &Part, b: &Part| a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1);
         let old = &self.rights.parts;
         if old.len() != parts.len() || !old.iter().zip(&parts).all(|(a, b)| same(a, b)) {

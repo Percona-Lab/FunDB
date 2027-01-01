@@ -1,12 +1,11 @@
 //! Views: CREATE, ALTER and DROP VIEW, and what is shown of them.
 
 use super::print::Printer;
-use super::rewrite::{is_altered, is_checked, is_maybe};
+use super::rewrite::{is_altered, is_checked, is_maybe, names_definer};
 use super::spell::{List, is_grouped};
 use super::*;
 use crate::bind::bare;
 use crate::describe::quote_name;
-use crate::front::lock;
 use crate::origins::{Origins, begin_of, is_unnamed};
 use crate::scope::Variables;
 use crate::session::Session;
@@ -17,7 +16,9 @@ use fundb_parser::{
     SetOprNode, Stmt, ViewAlgorithm, ViewCheckOption, ViewSecurity, deep,
 };
 use fundb_store::Catalog;
-use fundb_store::catalog::View;
+use crate::accounts::{SYSTEM_USER, is_system, rights};
+use fundb_store::accounts::{Accounts, privilege};
+use fundb_store::catalog::{AccountName, View};
 use fundb_store::table::Table;
 use std::sync::Arc;
 
@@ -121,7 +122,7 @@ pub fn is_updatable(q: &ResultSet, schema: &str, c: &Catalog) -> bool {
 }
 
 /// Whether the rows of a query are those of its tables.
-fn is_mergeable(x: &SelectStmt) -> bool {
+pub fn is_mergeable(x: &SelectStmt) -> bool {
     x.kind != SelectStmtKind::Values
         && x.from.is_some()
         && !x.distinct
@@ -304,7 +305,16 @@ impl Session {
         }
         // ALTER VIEW keeps what it does not name.
         let old = old.and_then(|t| t.view.as_ref()).filter(|_| altered);
-        let (def, lost) = self.view_of(x, &query, &c, old)?;
+        let definer = match (&x.definer, old) {
+            (d, _) if !d.current_user => AccountName {
+                user: d.username.as_str().into(),
+                host: d.hostname.as_str().into(),
+            },
+            (_, Some(old)) if !names_definer(x.text.original()) => AccountName::parse(&old.definer),
+            _ => self.vars.access.rights().name.clone(),
+        };
+        self.may_act_as(&definer, &c.accounts)?;
+        let (def, lost) = self.view_of(x, &query, &c, old, definer)?;
         if !def.view.as_ref().is_none_or(|v| v.check.is_empty())
             && !is_updatable(&query, self.schema.as_deref().unwrap_or(""), &c)
         {
@@ -324,6 +334,26 @@ impl Session {
         Ok(())
     }
 
+    /// Fails for whoever must not make something that runs with the rights of `definer`.
+    fn may_act_as(&mut self, definer: &AccountName, all: &Accounts) -> Result<()> {
+        let rights = self.vars.access.rights().clone();
+        if *definer == rights.name {
+            return Ok(());
+        }
+        let need = |names, dynamic| rights.need_global(names, privilege::SUPER, Some(dynamic));
+        need("SUPER or SET_ANY_DEFINER", "SET_ANY_DEFINER")?;
+        let (name, known) = rights::definer(all, &definer.to_string());
+        if !known {
+            let names = "SUPER or ALLOW_NONEXISTENT_DEFINER";
+            need(names, "ALLOW_NONEXISTENT_DEFINER")?;
+            let code = if self.vars.modes.is_maria() { 1446 } else { 1449 };
+            self.vars.note(code | NOTE, rights::lacks_definer(&name));
+        } else if name != rights.name && all.get(&name).is_some_and(|a| is_system(a)) {
+            rights.need_global(SYSTEM_USER, 0, Some(SYSTEM_USER))?;
+        }
+        Ok(())
+    }
+
     /// The definition of a view, and whether its algorithm cannot be used.
     fn view_of(
         &self,
@@ -331,6 +361,7 @@ impl Session {
         query: &ResultSet,
         c: &Arc<Catalog>,
         old: Option<&View>,
+        definer: AccountName,
     ) -> Result<(Definition, bool)> {
         let mut b = binder(&self.vars, self.schema.as_ref(), c);
         b.origins = Some(Origins::default());
@@ -377,13 +408,6 @@ impl Session {
             (ViewAlgorithm::Merge, _) if mergeable => ("MERGE", false),
             (ViewAlgorithm::Merge, _) => ("UNDEFINED", true),
         };
-        let definer = match &x.definer {
-            d if !d.current_user => format!("{}@{}", d.username.as_str(), d.hostname.as_str()),
-            _ => match old {
-                Some(old) => old.definer.clone(),
-                None => format!("{}@%", lock(&self.vars.shared).user),
-            },
-        };
         let security = match (x.security, old) {
             (ViewSecurity::Invoker, _) => "INVOKER",
             (_, Some(old)) => &old.security,
@@ -402,7 +426,7 @@ impl Session {
             columns: names,
             algorithm: given.into(),
             security: security.into(),
-            definer,
+            definer: definer.to_string(),
             collation: text_of(&collation.get()),
             check: check.into(),
         };

@@ -78,6 +78,8 @@ pub struct Source {
     pub with: Option<Shared>,
     /// The view whose query it is.
     pub view: Option<Arc<Table>>,
+    /// What may be done with the table or view, unless everything.
+    pub guard: Option<Arc<Guard>>,
     pub hinted: Hinted,
 }
 
@@ -166,6 +168,25 @@ pub struct Recursion {
     pub slot: usize,
 }
 
+/// Why a column must not be read.
+#[derive(Clone)]
+pub enum Secret {
+    /// Whoever runs the statement may not read it.
+    Column(Arc<Guard>),
+    /// It is of this view and made of something that the view may not read.
+    Inside(Arc<Table>),
+}
+
+impl Secret {
+    /// The error for `*` with such a column.
+    pub fn refused(&self) -> fundb_engine::Error {
+        match self {
+            Secret::Column(g) => g.denied(privilege::SELECT),
+            Secret::Inside(v) => crate::views::invalid(v),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SourceColumn {
     pub name: Arc<str>,
@@ -177,8 +198,7 @@ pub struct SourceColumn {
     /// The table that it comes from, if the source is a join.
     pub alias: Arc<str>,
     pub schema: Arc<str>,
-    /// It is a column that whoever runs the statement may not read.
-    pub secret: Option<Arc<Guard>>,
+    pub secret: Option<Secret>,
     /// As in `expr::Column`.
     pub local: bool,
 }
@@ -373,6 +393,7 @@ impl Source {
             stands: None,
             with: None,
             view: None,
+            guard: None,
             hinted: Hinted::default(),
         }
     }
@@ -438,8 +459,11 @@ impl SourceColumn {
 
     /// Fails if it is secret.
     pub fn readable(&self) -> fundb_engine::Result<()> {
-        let need = |g: &Arc<Guard>| g.need_column(privilege::SELECT, &self.name);
-        self.secret.as_ref().map_or(Ok(()), need)
+        match &self.secret {
+            None => Ok(()),
+            Some(Secret::Column(g)) => g.need_column(privilege::SELECT, &self.name),
+            Some(s) => Err(s.refused()),
+        }
     }
 }
 

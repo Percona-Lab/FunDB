@@ -14,6 +14,8 @@ use crate::types::Type;
 use crate::value::truth;
 use fundb_engine::{Error, Operand, Reg, Result};
 use fundb_parser::deep;
+use crate::views::invalid;
+use fundb_store::accounts::privilege as p;
 use fundb_store::table::Table;
 use fundb_store::{Arena, Value};
 use std::sync::Arc;
@@ -288,16 +290,62 @@ pub struct Inserted {
     pub checks: Option<Checks>,
     /// What the checks read.
     pub block: Block,
+    /// What the view may not do with these columns, see `barred_below`.
+    pub barred: Vec<u64>,
     view: String,
 }
 
 impl Inserted {
+    /// Fails if the view may not do this with a column of the table, or with none of them.
+    pub fn may(&self, set: u64, column: Option<usize>) -> Result<()> {
+        let mut all = self.columns.iter().zip(&self.barred);
+        let free = all.any(|(c, b)| column.is_none_or(|n| n == *c) && b & set == 0);
+        match &self.source.view {
+            Some(v) if !free => Err(invalid(v)),
+            _ => Ok(()),
+        }
+    }
+
     /// The error for a column of the table that gets no value and has no default.
     pub fn lacks(&self) -> Error {
         let view = &self.view;
         let text = format!("Field of view '{view}' underlying table doesn't have a default value");
         error(1423, text)
     }
+}
+
+/// Which of INSERT, UPDATE and DELETE the views under a source may not do with a column of it. For
+/// DELETE there is no column: the source shows one table.
+pub fn barred_below(s: &Source, column: Option<u32>) -> u64 {
+    let Some(d) = open_block(s) else { return 0 };
+    let (at, c) = match column {
+        None => (0, None),
+        Some(c) => match d.out.get(c as usize).and_then(|o| o.e.column()) {
+            Some(c) => (c.source as usize, Some(c.column)),
+            None => return 0, // it has no value that could be changed
+        },
+    };
+    let inner = &d.sources[at];
+    let own = inner.guard.as_ref().map_or(0, |g| {
+        let whole = if g.has(p::DELETE, true) { 0 } else { p::DELETE };
+        let name = c.map(|c| &inner.columns[c as usize].name);
+        let may = |set| name.is_none_or(|n| g.need_column(set, n).is_ok());
+        let lacks = [p::INSERT, p::UPDATE].into_iter().filter(|s| !may(*s));
+        lacks.fold(whole, |all, s| all | s)
+    });
+    own | deep(|| barred_below(inner, c))
+}
+
+/// Whether what a view reads may be read, be it a single column.
+pub fn may_read_below(s: &Source) -> bool {
+    let What::Derived(parts) = &s.what else {
+        return true;
+    };
+    let may = |s: &Source| {
+        let own = s.guard.as_ref().is_none_or(|g| g.has(p::SELECT, false));
+        own && deep(|| may_read_below(s))
+    };
+    s.view.is_none() || parts.iter().flat_map(|p| &p.block.sources).all(may)
 }
 
 impl Binder<'_> {
@@ -307,7 +355,6 @@ impl Binder<'_> {
         let s = &b.sources[0];
         let (alias, schema, view) = (s.alias.clone(), s.schema.clone(), name_of(s));
         let whole = s.view.clone();
-        let names: Vec<Arc<str>> = s.columns.iter().map(|c| c.name.clone()).collect();
         let fixed = || {
             let text = format!("The target table {alias} of the INSERT is not insertable-into");
             error(1471, text)
@@ -315,6 +362,9 @@ impl Binder<'_> {
         if open_block(s).is_none() {
             return Err(fixed());
         }
+        let below = (0..s.columns.len() as u32).map(|c| (barred_below(s, Some(c)), s.columns[c as usize].clone()));
+        let below: Vec<_> = below.collect();
+        let guard = s.guard.clone();
         let several = several_tables(s);
         let (all, checks) = open_view(&mut b, 0, &mut [])?;
         let mut places = vec![];
@@ -342,13 +392,15 @@ impl Binder<'_> {
             return Err(fixed());
         }
         let mut source = self.source_of(&t, &alias)?;
-        (source.schema, source.view) = (schema, whole);
+        (source.schema, source.view, source.guard) = (schema, whole, guard);
         source.columns.iter_mut().for_each(|c| c.hidden = true);
-        let mut columns = vec![];
-        for ((_, c), name) in places.iter().zip(names).filter(|p| p.0.0 == target) {
+        let (mut columns, mut barred) = (vec![], vec![]);
+        let shown = places.iter().zip(below).filter(|p| p.0.0 == target);
+        for ((_, c), (bar, of)) in shown {
             let column: &mut SourceColumn = &mut source.columns[*c as usize];
-            (column.name, column.hidden) = (name, false);
+            (column.name, column.hidden, column.secret) = (of.name, false, of.secret);
             columns.push(*c as usize);
+            barred.push(bar);
         }
         // Other tables have no row for it.
         let mut put = |e: &mut Expr| {
@@ -384,6 +436,7 @@ impl Binder<'_> {
             columns,
             checks,
             block,
+            barred,
             view,
         })
     }

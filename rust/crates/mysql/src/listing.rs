@@ -586,7 +586,15 @@ pub fn show(
         let name = t.name.o().as_str();
         if let Some(g) = rights.guard(&schema, &name) {
             let whole = x.tp == S::CreateTable;
-            if !g.has(privilege::TABLE, whole) {
+            let is_view = c
+                .table(&schema, &name)
+                .is_some_and(|t| t.def.view.is_some());
+            if x.tp == S::CreateView {
+                g.need(privilege::SELECT)?;
+            }
+            if is_view && matches!(x.tp, S::CreateTable | S::CreateView) {
+                g.need(privilege::SHOW_VIEW)?;
+            } else if !g.has(privilege::TABLE, whole) {
                 let command = if whole { "SHOW" } else { "SELECT" };
                 return Err(rights.denied_table(command, &schema, &name));
             }

@@ -12,7 +12,9 @@ use fundb_parser::{
     ColumnName, IndexHint, IndexHintScope, IndexHintType, Join, JoinType, OnCondition, ResultSet,
     TableName, TableSource, WildCardField, deep,
 };
-use fundb_store::accounts::privilege;
+use crate::query::Secret;
+use crate::views::Inside;
+use fundb_store::accounts::{Accounts, privilege};
 use fundb_store::catalog::{ColumnType, Index};
 use fundb_store::table::Table;
 use fundb_store::{Catalog, OwnedValue, Value};
@@ -35,6 +37,10 @@ pub trait Variables {
     /// What whoever runs the statement may do, if not everything.
     fn rights(&self) -> Option<&Arc<Rights>> {
         None
+    }
+    /// The same for the definer of a view.
+    fn definer(&self, _name: &str, _all: &Accounts) -> Result<Option<Arc<Rights>>> {
+        Ok(None)
     }
 }
 
@@ -89,8 +95,10 @@ pub struct Binder<'s> {
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
-    /// How many views are around the present place.
-    pub nested: usize,
+    /// The view around the present place.
+    pub inside: Inside,
+    /// The plan depends on what the definers of views may do.
+    pub definers: bool,
     /// How many queries have INTO.
     pub intos: usize,
     /// The name without a table that was last found nowhere, and how deep it was.
@@ -126,6 +134,8 @@ pub struct Scope {
     pub closed: bool,
     /// ORDER BY of a UNION.
     pub global: bool,
+    /// It is the query of a view that may have fields that the view may not read.
+    pub lax: bool,
 }
 
 /// What a name was found to be.
@@ -361,7 +371,13 @@ impl Binder<'_> {
                 }
                 continue;
             };
-            self.scopes[at].source(src).columns[c as usize].readable()?;
+            if let Err(e) = self.scopes[at].source(src).columns[c as usize].readable() {
+                let s = &self.scopes[at];
+                if at < top || !s.lax || s.clause != FIELDS {
+                    return Err(e);
+                }
+                self.inside.bar(s.block.out.len());
+            }
             self.found(at, (src, c));
             let e = self.scopes[at].take(src, c);
             let s = &mut self.scopes[at];
@@ -432,14 +448,13 @@ impl Binder<'_> {
         }
         let name = n.name.o().as_str();
         let inner = self.scopes[self.scopes.len() - 1].clause;
-        let Some(o) = s
-            .block
-            .out
-            .iter()
-            .find(|o| o.name.eq_ignore_ascii_case(&name))
-        else {
+        let mut out = s.block.out.iter().enumerate();
+        let Some((i, o)) = out.find(|o| o.1.name.eq_ignore_ascii_case(&name)) else {
             return Ok(None);
         };
+        if s.lax && self.inside.barred.contains(&i) {
+            return Err(unknown_column(&name, inner));
+        }
         if o.aggregates && inner != HAVING {
             return Err(error(
                 1247,
@@ -504,25 +519,20 @@ impl Binder<'_> {
 
     /// What is to be checked for a table, unless all is allowed.
     pub fn guard(&self, schema: &str, name: &str) -> Option<Guard> {
-        self.variables.rights()?.guard(schema, name)
+        self.rights()?.guard(schema, name)
     }
 
-    /// The same for what a statement names, and that may be a view.
-    pub fn guard_of(&self, s: &Source) -> Option<Guard> {
-        let t = s.view.as_ref().or(s.table())?;
-        self.guard(&t.schema, &t.name)
-    }
-
-    /// Notes which columns of a source nobody may read.
+    /// Notes what may not be done with a source.
     fn protect(&self, s: &mut Source, t: &Table) {
         let Some(g) = self.guard(&t.schema, &t.name).map(Arc::new) else {
             return;
         };
         for c in s.columns.iter_mut().filter(|c| !c.hidden) {
             if g.need_column(privilege::SELECT, &c.name).is_err() {
-                c.secret = Some(g.clone());
+                c.secret = Some(Secret::Column(g.clone()));
             }
         }
+        s.guard = Some(g);
     }
 
     fn table(&mut self, n: &TableName) -> Result<Arc<Table>> {
@@ -678,13 +688,12 @@ impl Binder<'_> {
                 }
                 let t = self.table(n)?;
                 // A view, and what it reads, can have any name.
-                let free = self.nested > 0 || t.def.view.is_some();
+                let free = self.inside.nested > 0 || t.def.view.is_some();
                 let name = if free { &t.name } else { &alias[..] };
                 self.volatile |= self.variables.may_use(&t, name)?;
                 if let Some(v) = &t.def.view {
                     // A view has no keys.
                     hinted(&n.index_hints, &t, &t.name)?;
-                    // Whoever reads a view needs rights for it and for the tables that it reads.
                     let mut s = self.view(&t, v, &alias)?;
                     self.protect(&mut s, &t);
                     return Ok(s);

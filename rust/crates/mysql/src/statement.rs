@@ -26,7 +26,8 @@ use fundb_parser::{
     self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, SetOprNode,
     ShowStmt, ShowStmtType, Stmt, TableOptimizerHint, deep,
 };
-use fundb_store::accounts::privilege;
+use crate::views::Inside;
+use fundb_store::accounts::{Accounts, privilege};
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
@@ -186,6 +187,8 @@ pub struct Planned {
     /// It can be used once only.
     volatile: bool,
     uses: Vec<Arc<Table>>,
+    /// All accounts, if it depends on what the definers of views may do.
+    accounts: Option<Weak<Accounts>>,
     statistics: Vec<Weak<Statistics>>,
     /// The edition of the speed for which it was made.
     speed: u32,
@@ -209,7 +212,9 @@ impl Planned {
                 .is_some_and(|now| Arc::ptr_eq(now, t))
         };
         let fresh = |s: &Weak<Statistics>| s.upgrade().is_some_and(|s| !s.is_stale());
+        let known = |a: &Weak<Accounts>| std::ptr::eq(a.as_ptr(), Arc::as_ptr(&c.accounts));
         self.uses.iter().all(same)
+            && self.accounts.as_ref().is_none_or(known)
             && Arc::ptr_eq(&self.packing, &c.packing)
             && self.statistics.iter().all(fresh)
             && (self.statistics.is_empty() || self.speed == db.speed_edition())
@@ -659,7 +664,8 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         notes: vec![],
         recursions: 0,
         intos: 0,
-        nested: 0,
+        inside: Inside::default(),
+        definers: false,
         new_row: None,
         lost: None,
         origins: None,
@@ -854,6 +860,7 @@ fn make(
         notes,
         volatile: b.volatile,
         uses: b.uses,
+        accounts: b.definers.then(|| Arc::downgrade(&catalog.accounts)),
         statistics,
         speed,
         computed: tests.iter().any(|t| t.is_computed(given.values.len())),

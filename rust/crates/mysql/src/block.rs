@@ -14,6 +14,7 @@ use fundb_parser::{
     SelectLockType, SelectStmt, SelectStmtKind, SetOprNode, SetOprStmt, SetOprType, Stmt, Str,
     deep,
 };
+use crate::ddl::view::is_mergeable;
 use fundb_store::accounts::privilege;
 use fundb_store::{Arena, Kind, RowLock, Value};
 use std::sync::Arc;
@@ -269,6 +270,7 @@ impl Binder<'_> {
     }
 
     fn select(&mut self, x: &SelectStmt) -> Result<Block> {
+        let of_view = self.inside.begins(self.scopes.len());
         let may_count = std::mem::take(&mut self.may_count);
         let before = match &x.with {
             Some(w) => self.with(w)?,
@@ -276,10 +278,13 @@ impl Binder<'_> {
         };
         let inner = Scope {
             clause: FIELDS,
+            lax: of_view && x.order_by.is_none() && is_mergeable(x),
             ..Scope::default()
         };
         self.scopes.push(inner);
-        let need = std::mem::replace(&mut self.need, privilege::SELECT);
+        // Whoever changes rows through a view needs not read its table.
+        let more = if of_view { self.need } else { 0 };
+        let need = std::mem::replace(&mut self.need, privilege::SELECT | more);
         let done = if x.kind == SelectStmtKind::Values {
             self.values(x)
         } else {
@@ -373,6 +378,12 @@ impl Binder<'_> {
             let before = self.joins_of((number_of(x), 0));
             self.from(join)?;
             self.joins_of(before);
+            self.need = privilege::SELECT;
+            let b = &self.scope().block;
+            if b.locking && b.guard {
+                let all = b.sources.iter().filter_map(|s| s.guard.as_ref());
+                all.into_iter().try_for_each(|g| g.need_to_lock())?;
+            }
         }
         if let Some(w) = &x.where_ {
             self.clause(WHERE);
@@ -516,10 +527,13 @@ impl Binder<'_> {
                 return Err(unsupported("this field"));
             };
             for (s, c) in self.star(w)? {
-                let scope = self.scope();
-                if let Some(g) = &scope.block.sources[s as usize].columns[c as usize].secret {
-                    return Err(g.denied(privilege::SELECT));
+                let scope = &self.scopes[self.scopes.len() - 1];
+                match &scope.block.sources[s as usize].columns[c as usize].secret {
+                    Some(_) if scope.lax => self.inside.bar(scope.block.out.len()),
+                    Some(s) => return Err(s.refused()),
+                    None => {}
                 }
+                let scope = self.scope();
                 let e = scope.take(s, c);
                 let source = &scope.block.sources[s as usize];
                 let column = &source.columns[c as usize];

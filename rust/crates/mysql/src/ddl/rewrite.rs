@@ -23,6 +23,13 @@ pub fn is_altered(sql: &[u8]) -> bool {
     sql.trim_ascii_start().starts_with(ALTERED)
 }
 
+/// Whether CREATE VIEW has a DEFINER.
+pub fn names_definer(sql: &[u8]) -> bool {
+    let all = tokens(sql, false, false);
+    let before = all.iter().take_while(|t| !t.is_one(&["VIEW"]));
+    before.into_iter().any(|t| t.is_one(&["DEFINER"]))
+}
+
 /// Whether CREATE VIEW ends with CHECK OPTION.
 pub fn is_checked(sql: &[u8]) -> bool {
     let all = tokens(sql, false, false);

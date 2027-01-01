@@ -76,7 +76,7 @@ pub const DYNAMIC: [&str; 43] = [
     "XA_RECOVER_ADMIN",
 ];
 
-const SYSTEM_USER: &str = "SYSTEM_USER";
+pub const SYSTEM_USER: &str = "SYSTEM_USER";
 
 fn said(e: &Error) -> (u32, Box<str>) {
     let e = crate::error::sent(e);
@@ -188,7 +188,7 @@ struct Work<'w> {
 }
 
 /// Whether an account has the privilege that protects it from those without.
-fn is_system(a: &Account) -> bool {
+pub fn is_system(a: &Account) -> bool {
     a.dynamic.contains_key(SYSTEM_USER)
 }
 

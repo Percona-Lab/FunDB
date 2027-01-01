@@ -15,6 +15,7 @@ pub use persist::{RESET, RESET_IF_EXISTS, reworded};
 pub use table::{Form, Reach, Table, Variable};
 
 use crate::accounts::rights::{Access, Rights};
+use fundb_store::accounts::Accounts;
 use crate::describe::text_of;
 use crate::error::{error, unsupported};
 use crate::front::{Front, Settings, Shared, lock};
@@ -858,6 +859,10 @@ impl Variables for Vars {
 
     fn rights(&self) -> Option<&Arc<Rights>> {
         Some(self.access.rights())
+    }
+
+    fn definer(&self, name: &str, all: &Accounts) -> Result<Option<Arc<Rights>>> {
+        self.access.definer(name, all).map(Some)
     }
 }
 

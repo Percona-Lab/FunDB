@@ -15,10 +15,11 @@ use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
 use crate::stage::Stage;
 use crate::statement::output;
 use crate::through::{
-    Base, Checks, Made, Reader, deleted, is_open, not_updatable, open_view, reader,
+    Base, Checks, Made, Reader, barred_below, deleted, is_open, may_read_below, not_updatable, open_view, reader,
 };
 use crate::types::Type;
 use crate::value::{number_in, truth};
+use crate::views::invalid;
 use fundb_engine::steps::{self, Clash, Counts, OnDuplicate, Target};
 use fundb_engine::{Error, Node as Plan, Op, Operand, Program, Raised, Reg, Result, Work};
 use fundb_parser::{
@@ -409,9 +410,12 @@ impl Binder<'_> {
             .flat_map(|s| &s.block.sources);
         for (i, s) in all.enumerate() {
             if !is(i)
-                && let Some(g) = self.guard_of(s)
+                && let Some(g) = &s.guard
             {
                 g.need(p::SELECT)?;
+            }
+            if let (false, Some(v), false) = (is(i), &s.view, may_read_below(s)) {
+                return Err(invalid(v));
             }
         }
         Ok(())
@@ -449,14 +453,6 @@ impl Binder<'_> {
         }
     }
 
-    /// Whoever changes rows through a view needs the right for the table below it, too.
-    fn may_below(&self, view: Option<&Arc<Table>>, t: &Table, set: u64) -> Result<()> {
-        match (view, self.guard(&t.schema, &t.name)) {
-            (Some(v), Some(g)) if !g.has(set, true) => Err(crate::views::invalid(v)),
-            _ => Ok(()),
-        }
-    }
-
     /// The source and the column that a name in SET is for, and what that is of a table.
     fn assigned(
         &mut self,
@@ -472,10 +468,10 @@ impl Binder<'_> {
         let same = before.iter().filter(|b| b.0 == s as usize).map(|b| &b.2);
         let name = a.column.name.o().as_str();
         let base = Base::changed(source, (&name, c), same)?;
-        if let Some(g) = self.guard_of(source) {
+        if let Some(g) = &source.guard {
             g.need_column(p::UPDATE, &source.columns[c as usize].name)?;
         }
-        self.may_below(source.view.as_ref(), &base.table, p::UPDATE)?;
+        may_below(source, Some(c), p::UPDATE)?;
         Ok((s as usize, c, base))
     }
 
@@ -605,10 +601,10 @@ impl Binder<'_> {
                 let s = &self.scopes[self.scopes.len() - 1].block.sources[i];
                 self.is_stored(s)?;
                 let t = deleted(s)?;
-                if let Some(g) = self.guard_of(s) {
+                if let Some(g) = &s.guard {
                     g.need(p::DELETE)?;
                 }
-                self.may_below(s.view.as_ref(), t, p::DELETE)?;
+                may_below(s, None, p::DELETE)?;
                 check_table(t, &s.alias, "DELETE")?;
             }
             self.only_read(|s| from.contains(&s))?;
@@ -653,8 +649,7 @@ impl Binder<'_> {
         let source = &self.scopes[self.scopes.len() - 1].block.sources[0];
         self.is_stored(source)?;
         let mut view = None;
-        let named = source.view.clone();
-        if named.is_some() {
+        if source.view.is_some() {
             let mut given = vec![];
             for n in &x.columns {
                 let place = self.place_of(n);
@@ -672,14 +667,6 @@ impl Binder<'_> {
         let Some(table) = source.table().cloned() else {
             return Err(not_updatable(&source.alias, "INSERT"));
         };
-        let also = [
-            (x.is_replace, p::DELETE),
-            (!x.on_duplicate.is_empty(), p::UPDATE),
-        ];
-        let also = also.iter().filter(|m| m.0).map(|m| m.1);
-        for set in also.chain([p::INSERT]) {
-            self.may_below(named.as_ref(), &table, set)?;
-        }
         check_table(&table, &table.name, "INSERT")?;
         if *x.row_alias.o().as_str() == *table.name {
             let text = format!("Not unique table/alias: '{}'", table.name);
@@ -705,7 +692,7 @@ impl Binder<'_> {
                     .map(|(i, _)| i),
             );
         }
-        if let Some(g) = self.guard_of(&source) {
+        if let Some(g) = &source.guard {
             for &c in &columns {
                 let done = g.need_column(p::INSERT, &source.columns[c].name);
                 done.map_err(|e| match x.columns.is_empty() {
@@ -719,6 +706,15 @@ impl Binder<'_> {
             ];
             for (_, set) in more.iter().filter(|m| m.0) {
                 g.need(*set)?;
+            }
+        }
+        if let Some(v) = &view {
+            v.may(p::INSERT, None)?;
+            for &c in &columns {
+                v.may(p::INSERT, Some(c))?;
+            }
+            if x.is_replace {
+                v.may(p::DELETE, None)?;
             }
         }
         let names = &x.column_aliases;
@@ -784,6 +780,9 @@ impl Binder<'_> {
             How::Replace
         } else if !x.on_duplicate.is_empty() {
             let (set, more) = self.on_duplicate(x, &table, &columns, &mut from)?;
+            if let Some(v) = &view {
+                set.iter().try_for_each(|s| v.may(p::UPDATE, Some(s.0)))?;
+            }
             How::Update(set, more)
         } else if x.ignore_err {
             How::Ignore
@@ -879,7 +878,7 @@ impl Binder<'_> {
         let source = self.scope().block.sources[0].clone();
         for a in &x.on_duplicate {
             let c = self.target_column(&a.column)?;
-            if let Some(g) = self.guard_of(&source) {
+            if let Some(g) = &source.guard {
                 g.need_column(p::UPDATE, &source.columns[c].name)?;
             }
             allow_generated(table, c, is_default(&a.expr))?;
@@ -899,6 +898,14 @@ impl Binder<'_> {
             }
         }
         Ok((set, used))
+    }
+}
+
+/// Fails if the view that a source is may not do this with the table below it.
+fn may_below(s: &Source, column: Option<u32>, set: u64) -> Result<()> {
+    match &s.view {
+        Some(v) if barred_below(s, column) & set != 0 => Err(invalid(v)),
+        _ => Ok(()),
     }
 }
 
