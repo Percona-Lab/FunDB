@@ -1,0 +1,1003 @@
+{
+ "client": {
+  "coordinators": {
+   "coordinators": [
+    {
+     "address": "127.0.0.1:4500",
+     "protocol": "0fdb00b090000000",
+     "reachable": true
+    }
+   ],
+   "quorum_reachable": true
+  },
+  "database_status": {
+   "available": true,
+   "healthy": true
+  }
+ },
+ "cluster": {
+  "clients": {
+   "count": 4
+  },
+  "configuration": {
+   "redundancy_mode": "single",
+   "storage_engine": "ssd-redwood-1"
+  },
+  "data": {
+   "average_partition_size_bytes": 21489500,
+   "least_operating_space_bytes_log_server": 47547421501,
+   "least_operating_space_bytes_storage_server": 47552017445,
+   "moving_data": {
+    "highest_priority": 0,
+    "in_flight_bytes": 0,
+    "in_queue_bytes": 0,
+    "total_written_bytes": 426231324
+   },
+   "partitions_count": 17,
+   "state": {
+    "healthy": true,
+    "min_replicas_remaining": 1,
+    "name": "healthy"
+   },
+   "system_kv_size_bytes": 0,
+   "team_trackers": [
+    {
+     "in_flight_bytes": 0,
+     "primary": true,
+     "state": {
+      "healthy": true,
+      "min_replicas_remaining": 1,
+      "name": "healthy"
+     },
+     "unhealthy_servers": 0
+    }
+   ],
+   "total_disk_used_bytes": 1415610592,
+   "total_kv_size_bytes": 273912126
+  },
+  "degraded_processes": 0,
+  "fault_tolerance": {
+   "max_zone_failures_without_losing_availability": 0,
+   "max_zone_failures_without_losing_data": 0
+  },
+  "generation": 4,
+  "latency_probe": {
+   "batch_priority_transaction_start_seconds": 0.00025510800000000004,
+   "commit_seconds": 0.00171232,
+   "immediate_priority_transaction_start_seconds": 0.000427008,
+   "read_seconds": 0.00013089200000000002,
+   "transaction_start_seconds": 0.00346971
+  },
+  "layers": {
+   "_valid": true,
+   "backup": {
+    "tags": {
+     "default": {
+      "current_status": "has been started",
+      "last_restorable_seconds_behind": 12.5,
+      "running_backup": true,
+      "running_backup_is_restorable": true
+     }
+    }
+   }
+  },
+  "messages": [],
+  "page_cache": {
+   "log_hit_rate": 1,
+   "storage_hit_rate": 1
+  },
+  "processes": {
+   "0966d3c969925eb89c6264c8d8726997": {
+    "address": "127.0.0.1:4508",
+    "class_type": "stateless",
+    "cpu": {
+     "usage_cores": 0.00945491
+    },
+    "disk": {
+     "busy": 0.041799600000000006,
+     "free_bytes": 62938021888,
+     "reads": {
+      "counter": 4505738,
+      "hz": 0.199998,
+      "sectors": 8
+     },
+     "total_bytes": 307804606464,
+     "writes": {
+      "counter": 115592194,
+      "hz": 398.396,
+      "sectors": 16864
+     }
+    },
+    "excluded": false,
+    "memory": {
+     "available_bytes": 5215293440,
+     "limit_bytes": 8589934592,
+     "rss_bytes": 73809920,
+     "unused_allocated_memory": 0,
+     "used_bytes": 154349568
+    },
+    "roles": [
+     {
+      "grv_latency_statistics": {
+       "batch": {
+        "count": 0,
+        "max": -1.7976900000000003e+308,
+        "mean": 0,
+        "median": 0,
+        "min": 1.7976900000000003e+308,
+        "p25": 0,
+        "p90": 0,
+        "p95": 0,
+        "p99": 0,
+        "p99.9": 0
+       },
+       "default": {
+        "count": 208,
+        "max": 0.00032281899999999996,
+        "mean": 0.00018352399999999999,
+        "median": 0.00018303499999999998,
+        "min": 0.000100136,
+        "p25": 0.000156219,
+        "p90": 0.00023243200000000003,
+        "p95": 0.00024163399999999998,
+        "p99": 0.00025650799999999996,
+        "p99.9": 0.00030634900000000003
+       }
+      },
+      "id": "f6158248e6a9c7f9",
+      "role": "grv_proxy"
+     }
+    ],
+    "run_loop_busy": 0.00665495,
+    "uptime_seconds": 845.007
+   },
+   "1043138e909ec00b46e11607f8b594ff": {
+    "address": "127.0.0.1:4506",
+    "class_type": "stateless",
+    "cpu": {
+     "usage_cores": 0.0044221799999999995
+    },
+    "disk": {
+     "busy": 0.041799800000000005,
+     "free_bytes": 62938021888,
+     "reads": {
+      "counter": 4505738,
+      "hz": 0.199999,
+      "sectors": 8
+     },
+     "total_bytes": 307804606464,
+     "writes": {
+      "counter": 115592194,
+      "hz": 398.398,
+      "sectors": 16864
+     }
+    },
+    "excluded": false,
+    "memory": {
+     "available_bytes": 5215293440,
+     "limit_bytes": 8589934592,
+     "rss_bytes": 193744896,
+     "unused_allocated_memory": 51249152,
+     "used_bytes": 303247360
+    },
+    "roles": [
+     {
+      "commit_batch_bytes": {
+       "count": 32,
+       "max": 694,
+       "mean": 65.0625,
+       "median": 0,
+       "min": 0,
+       "p25": 0,
+       "p90": 0,
+       "p95": 695.552,
+       "p99": 695.552,
+       "p99.9": 695.552
+      },
+      "commit_batch_transactions": {
+       "count": 32,
+       "max": 1,
+       "mean": 0.09375,
+       "median": 0,
+       "min": 0,
+       "p25": 0,
+       "p90": 0,
+       "p95": 0.9900000000000002,
+       "p99": 0.9900000000000002,
+       "p99.9": 0.9900000000000002
+      },
+      "commit_batching_waiting": {
+       "count": 3,
+       "max": 0.0005919930000000001,
+       "mean": 0.000531435,
+       "median": 0.000502939,
+       "min": 0.000498295,
+       "p25": 0.000502939,
+       "p90": 0.000502939,
+       "p95": 0.000502939,
+       "p99": 0.000502939,
+       "p99.9": 0.000502939
+      },
+      "commit_batching_window_size": {
+       "count": 32,
+       "max": 0.0011203699999999999,
+       "mean": 0.00100433,
+       "median": 0.0010059,
+       "min": 0.001,
+       "p25": 0.0010059,
+       "p90": 0.0010059,
+       "p95": 0.0010059,
+       "p99": 0.00102608,
+       "p99.9": 0.00102608
+      },
+      "commit_latency_statistics": {
+       "count": 3,
+       "max": 0.00184417,
+       "mean": 0.0017705,
+       "median": 0.00178776,
+       "min": 0.0016901499999999999,
+       "p25": 0.0016841599999999999,
+       "p90": 0.00178776,
+       "p95": 0.00178776,
+       "p99": 0.00178776,
+       "p99.9": 0.00178776
+      },
+      "commit_postresolution_latency": {
+       "count": 32,
+       "max": 8.010860000000001e-05,
+       "mean": 3.02643e-05,
+       "median": 2.6841600000000004e-05,
+       "min": 2.09808e-05,
+       "p25": 2.3808700000000005e-05,
+       "p90": 3.60945e-05,
+       "p95": 5.697550000000001e-05,
+       "p99": 5.81054e-05,
+       "p99.9": 5.81054e-05
+      },
+      "commit_preresolution_latency": {
+       "count": 32,
+       "max": 0.00026917499999999997,
+       "mean": 0.00016506799999999999,
+       "median": 0.000156219,
+       "min": 0.000106335,
+       "p25": 0.00013609400000000002,
+       "p90": 0.000206341,
+       "p95": 0.00022345499999999998,
+       "p99": 0.00022345499999999998,
+       "p99.9": 0.00022345499999999998
+      },
+      "commit_reply_latency": {
+       "count": 32,
+       "max": 0.00033474,
+       "mean": 0.000146694,
+       "median": 0.00013880499999999998,
+       "min": 8.702280000000002e-05,
+       "p25": 0.000113954,
+       "p90": 0.00017942900000000002,
+       "p95": 0.00018303499999999998,
+       "p99": 0.00021474799999999998,
+       "p99.9": 0.00021474799999999998
+      },
+      "commit_resolution_latency": {
+       "count": 32,
+       "max": 0.00013327600000000002,
+       "mean": 5.72875e-05,
+       "median": 5.26239e-05,
+       "min": 3.552440000000001e-05,
+       "p25": 4.22631e-05,
+       "p90": 6.67145e-05,
+       "p95": 0.000113954,
+       "p99": 0.000116213,
+       "p99.9": 0.000116213
+      },
+      "commit_tlog_logging_latency": {
+       "count": 32,
+       "max": 0.0215769,
+       "mean": 0.00123992,
+       "median": 0.000544401,
+       "min": 0.00042724600000000005,
+       "p25": 0.000513029,
+       "p90": 0.0006630249999999999,
+       "p95": 0.0008938609999999999,
+       "p99": 0.000948077,
+       "p99.9": 0.000948077
+      },
+      "id": "1c97104313255005",
+      "role": "commit_proxy"
+     },
+     {
+      "id": "5be6c19048babeb3",
+      "role": "resolver"
+     }
+    ],
+    "run_loop_busy": 0.00300445,
+    "uptime_seconds": 845.012
+   },
+   "19b55673ae53de7122b3aa0aae788754": {
+    "address": "127.0.0.1:4500",
+    "class_type": "log",
+    "cpu": {
+     "usage_cores": 0.00711089
+    },
+    "disk": {
+     "busy": 0.041799300000000005,
+     "free_bytes": 62938021888,
+     "reads": {
+      "counter": 4505738,
+      "hz": 0.199997,
+      "sectors": 8
+     },
+     "total_bytes": 307804606464,
+     "writes": {
+      "counter": 115592194,
+      "hz": 398.394,
+      "sectors": 16864
+     }
+    },
+    "excluded": false,
+    "memory": {
+     "available_bytes": 5215293440,
+     "limit_bytes": 8589934592,
+     "rss_bytes": 82010112,
+     "unused_allocated_memory": 2227968,
+     "used_bytes": 395399168
+    },
+    "roles": [
+     {
+      "role": "coordinator"
+     },
+     {
+      "data_version": 944573646,
+      "durable_bytes": {
+       "counter": 466597092,
+       "hz": 0,
+       "roughness": -1
+      },
+      "id": "99ec2eb62f69e052",
+      "input_bytes": {
+       "counter": 466597297,
+       "hz": 0,
+       "roughness": -1
+      },
+      "kvstore_available_bytes": 62937210880,
+      "kvstore_free_bytes": 62937210880,
+      "kvstore_total_bytes": 307804606464,
+      "kvstore_used_bytes": 104890592,
+      "queue_disk_available_bytes": 62937210880,
+      "queue_disk_free_bytes": 62937210880,
+      "queue_disk_total_bytes": 307804606464,
+      "queue_disk_used_bytes": 132182016,
+      "role": "log"
+     }
+    ],
+    "run_loop_busy": 0.00496952,
+    "uptime_seconds": 845.009
+   },
+   "340214d3425fe14728e6e7e291eb0456": {
+    "address": "127.0.0.1:4503",
+    "class_type": "storage",
+    "cpu": {
+     "usage_cores": 0.00531874
+    },
+    "disk": {
+     "busy": 0.0417995,
+     "free_bytes": 62938021888,
+     "reads": {
+      "counter": 4505738,
+      "hz": 0.199998,
+      "sectors": 8
+     },
+     "total_bytes": 307804606464,
+     "writes": {
+      "counter": 115592194,
+      "hz": 398.795,
+      "sectors": 16872
+     }
+    },
+    "excluded": false,
+    "memory": {
+     "available_bytes": 5215293440,
+     "limit_bytes": 8589934592,
+     "rss_bytes": 380944384,
+     "unused_allocated_memory": 38525888,
+     "used_bytes": 568537088
+    },
+    "roles": [
+     {
+      "active_watches": 0,
+      "bytes_queried": {
+       "counter": 2925958828,
+       "hz": 0,
+       "roughness": -1
+      },
+      "data_lag": {
+       "seconds": 0.377124,
+       "versions": 377124
+      },
+      "data_version": 944371242,
+      "durability_lag": {
+       "seconds": 5,
+       "versions": 5000000
+      },
+      "durable_bytes": {
+       "counter": 1403237060,
+       "hz": 0,
+       "roughness": -1
+      },
+      "durable_version": 939371242,
+      "errored_watches": {
+       "counter": 93,
+       "hz": 0,
+       "roughness": -1
+      },
+      "fetched_versions": {
+       "counter": 944371242,
+       "hz": 1104920,
+       "roughness": 915296
+      },
+      "fetches_from_logs": {
+       "counter": 34409,
+       "hz": 1.59999,
+       "roughness": 0.325402
+      },
+      "finished_queries": {
+       "counter": 2438292,
+       "hz": 0,
+       "roughness": -1
+      },
+      "id": "684d1a484b111aa2",
+      "input_bytes": {
+       "counter": 1403237060,
+       "hz": 0,
+       "roughness": -1
+      },
+      "keys_queried": {
+       "counter": 24887337,
+       "hz": 0,
+       "roughness": -1
+      },
+      "kvstore_available_bytes": 63045046272,
+      "kvstore_free_bytes": 62937321472,
+      "kvstore_inline_keys": 0,
+      "kvstore_total_bytes": 307804606464,
+      "kvstore_total_nodes": 0,
+      "kvstore_total_size": 0,
+      "kvstore_used_bytes": 327680000,
+      "local_rate": 100,
+      "low_priority_queries": {
+       "counter": 0,
+       "hz": 0,
+       "roughness": -1
+      },
+      "mutation_bytes": {
+       "counter": 170885437,
+       "hz": 0,
+       "roughness": -1
+      },
+      "mutations": {
+       "counter": 1368521,
+       "hz": 0,
+       "roughness": -1
+      },
+      "query_queue_max": 0,
+      "read_latency_statistics": {
+       "count": 240,
+       "max": 0.00062108,
+       "mean": 0.000123843,
+       "median": 9.912290000000001e-05,
+       "min": 3.9815900000000006e-05,
+       "p25": 8.28723e-05,
+       "p90": 0.000190483,
+       "p95": 0.00023243200000000003,
+       "p99": 0.00032501899999999996,
+       "p99.9": 0.000474028
+      },
+      "rocksdb_version": "0.0.0",
+      "role": "storage",
+      "storage_metadata": {
+       "created_time_datetime": "2026-12-30 13:05:58.037 +0000",
+       "created_time_timestamp": 1798635958.0377634,
+       "storage_engine": "ssd-redwood-1"
+      },
+      "stored_bytes": 64802106,
+      "timed_out_watches": {
+       "counter": 275,
+       "hz": 0,
+       "roughness": -1
+      },
+      "total_queries": {
+       "counter": 2438292,
+       "hz": 0,
+       "roughness": -1
+      },
+      "total_watches": {
+       "counter": 377,
+       "hz": 0,
+       "roughness": -1
+      },
+      "triggered_watches": {
+       "counter": 9,
+       "hz": 0,
+       "roughness": -1
+      },
+      "tss": false
+     }
+    ],
+    "run_loop_busy": 0.0037004,
+    "uptime_seconds": 845.007
+   },
+   "94a8264e3d70ee278e5597b83c67fc64": {
+    "address": "127.0.0.1:4505",
+    "class_type": "stateless",
+    "cpu": {
+     "usage_cores": 0.0144113
+    },
+    "disk": {
+     "busy": 0.0417997,
+     "free_bytes": 62938021888,
+     "reads": {
+      "counter": 4505738,
+      "hz": 0.199999,
+      "sectors": 8
+     },
+     "total_bytes": 307804606464,
+     "writes": {
+      "counter": 115592194,
+      "hz": 398.398,
+      "sectors": 16864
+     }
+    },
+    "excluded": false,
+    "memory": {
+     "available_bytes": 5215293440,
+     "limit_bytes": 8589934592,
+     "rss_bytes": 92426240,
+     "unused_allocated_memory": 786432,
+     "used_bytes": 182792192
+    },
+    "roles": [
+     {
+      "id": "932b7f0124de3fd3",
+      "role": "master"
+     },
+     {
+      "id": "2167245967dfb7a3",
+      "role": "data_distributor"
+     },
+     {
+      "id": "0d5d1fccfd54240d",
+      "role": "ratekeeper"
+     },
+     {
+      "id": "f109f162dea6564d",
+      "role": "consistency_scan"
+     },
+     {
+      "commit_batch_bytes": {
+       "count": 30,
+       "max": 694,
+       "mean": 46.2667,
+       "median": 0,
+       "min": 0,
+       "p25": 0,
+       "p90": 0,
+       "p95": 0,
+       "p99": 695.552,
+       "p99.9": 695.552
+      },
+      "commit_batch_transactions": {
+       "count": 30,
+       "max": 1,
+       "mean": 0.06666670000000001,
+       "median": 0,
+       "min": 0,
+       "p25": 0,
+       "p90": 0,
+       "p95": 0,
+       "p99": 0.9900000000000002,
+       "p99.9": 0.9900000000000002
+      },
+      "commit_batching_waiting": {
+       "count": 2,
+       "max": 0.000555515,
+       "mean": 0.0005544419999999999,
+       "median": 0.0005552469999999999,
+       "min": 0.00055337,
+       "p25": 0.0005552469999999999,
+       "p90": 0.0005552469999999999,
+       "p95": 0.0005552469999999999,
+       "p99": 0.0005552469999999999,
+       "p99.9": 0.0005552469999999999
+      },
+      "commit_batching_window_size": {
+       "count": 30,
+       "max": 0.001,
+       "mean": 0.001,
+       "median": 0.0010059,
+       "min": 0.001,
+       "p25": 0.0010059,
+       "p90": 0.0010059,
+       "p95": 0.0010059,
+       "p99": 0.0010059,
+       "p99.9": 0.0010059
+      },
+      "commit_latency_statistics": {
+       "count": 2,
+       "max": 0.00190067,
+       "mean": 0.0018291499999999999,
+       "median": 0.00175265,
+       "min": 0.0017576199999999999,
+       "p25": 0.00175265,
+       "p90": 0.00175265,
+       "p95": 0.00175265,
+       "p99": 0.00175265,
+       "p99.9": 0.00175265
+      },
+      "commit_postresolution_latency": {
+       "count": 30,
+       "max": 7.748600000000002e-05,
+       "mean": 3.4586600000000005e-05,
+       "median": 3.0202200000000007e-05,
+       "min": 2.26498e-05,
+       "p25": 2.6841600000000004e-05,
+       "p90": 4.3108700000000016e-05,
+       "p95": 4.9560300000000014e-05,
+       "p99": 6.54077e-05,
+       "p99.9": 6.54077e-05
+      },
+      "commit_preresolution_latency": {
+       "count": 30,
+       "max": 4.6968500000000016e-05,
+       "mean": 3.245670000000001e-05,
+       "median": 3.1430800000000004e-05,
+       "min": 2.2411300000000003e-05,
+       "p25": 2.73813e-05,
+       "p90": 3.829100000000001e-05,
+       "p95": 4.062460000000001e-05,
+       "p99": 4.485510000000001e-05,
+       "p99.9": 4.485510000000001e-05
+      },
+      "commit_reply_latency": {
+       "count": 30,
+       "max": 6.270410000000001e-05,
+       "mean": 2.4120000000000006e-05,
+       "median": 2.03118e-05,
+       "min": 1.3828300000000003e-05,
+       "p25": 1.6677900000000002e-05,
+       "p90": 3.1430800000000004e-05,
+       "p95": 3.6812200000000006e-05,
+       "p99": 4.85793e-05,
+       "p99.9": 4.85793e-05
+      },
+      "commit_resolution_latency": {
+       "count": 30,
+       "max": 0.00029134800000000003,
+       "mean": 0.00019726799999999998,
+       "median": 0.00018671899999999999,
+       "min": 0.000146627,
+       "p25": 0.00016905999999999998,
+       "p90": 0.00025146399999999996,
+       "p95": 0.00025146399999999996,
+       "p99": 0.00028314299999999997,
+       "p99.9": 0.00028314299999999997
+      },
+      "commit_tlog_logging_latency": {
+       "count": 30,
+       "max": 0.00857449,
+       "mean": 0.000858291,
+       "median": 0.0005775639999999999,
+       "min": 0.00042486199999999997,
+       "p25": 0.0005232980000000001,
+       "p90": 0.0007773420000000001,
+       "p95": 0.0008254009999999999,
+       "p99": 0.0008420599999999999,
+       "p99.9": 0.0008420599999999999
+      },
+      "id": "beb85721512524c9",
+      "role": "commit_proxy"
+     }
+    ],
+    "run_loop_busy": 0.0104405,
+    "uptime_seconds": 845.01
+   },
+   "e983833287de10fd78ec59f0227dc7c8": {
+    "address": "127.0.0.1:4507",
+    "class_type": "stateless",
+    "cpu": {
+     "usage_cores": 0.00530816
+    },
+    "disk": {
+     "busy": 0.0417997,
+     "free_bytes": 62938021888,
+     "reads": {
+      "counter": 4505738,
+      "hz": 0.199998,
+      "sectors": 8
+     },
+     "total_bytes": 307804606464,
+     "writes": {
+      "counter": 115592194,
+      "hz": 398.397,
+      "sectors": 16864
+     }
+    },
+    "excluded": false,
+    "memory": {
+     "available_bytes": 5215293440,
+     "limit_bytes": 8589934592,
+     "rss_bytes": 82350080,
+     "unused_allocated_memory": 524288,
+     "used_bytes": 182267904
+    },
+    "roles": [
+     {
+      "id": "de07456a9948abab",
+      "role": "cluster_controller"
+     },
+     {
+      "commit_batch_bytes": {
+       "count": 30,
+       "max": 694,
+       "mean": 23.1333,
+       "median": 0,
+       "min": 0,
+       "p25": 0,
+       "p90": 0,
+       "p95": 0,
+       "p99": 0,
+       "p99.9": 0
+      },
+      "commit_batch_transactions": {
+       "count": 30,
+       "max": 1,
+       "mean": 0.0333333,
+       "median": 0,
+       "min": 0,
+       "p25": 0,
+       "p90": 0,
+       "p95": 0,
+       "p99": 0,
+       "p99.9": 0
+      },
+      "commit_batching_waiting": {
+       "count": 1,
+       "max": 0.000412464,
+       "mean": 0.000412464,
+       "median": 0.00041269099999999997,
+       "min": 0.000412464,
+       "p25": 0.00041269099999999997,
+       "p90": 0.00041269099999999997,
+       "p95": 0.00041269099999999997,
+       "p99": 0.00041269099999999997,
+       "p99.9": 0.00041269099999999997
+      },
+      "commit_batching_window_size": {
+       "count": 30,
+       "max": 0.001,
+       "mean": 0.001,
+       "median": 0.0010059,
+       "min": 0.001,
+       "p25": 0.0010059,
+       "p90": 0.0010059,
+       "p95": 0.0010059,
+       "p99": 0.0010059,
+       "p99.9": 0.0010059
+      },
+      "commit_latency_statistics": {
+       "count": 1,
+       "max": 0.0017261499999999999,
+       "mean": 0.0017261499999999999,
+       "median": 0.0017181,
+       "min": 0.0017261499999999999,
+       "p25": 0.0017181,
+       "p90": 0.0017181,
+       "p95": 0.0017181,
+       "p99": 0.0017181,
+       "p99.9": 0.0017181
+      },
+      "commit_postresolution_latency": {
+       "count": 30,
+       "max": 7.128720000000002e-05,
+       "mean": 3.370440000000001e-05,
+       "median": 3.2061300000000004e-05,
+       "min": 2.16961e-05,
+       "p25": 2.6841600000000004e-05,
+       "p90": 4.14352e-05,
+       "p95": 4.485510000000001e-05,
+       "p99": 4.761850000000001e-05,
+       "p99.9": 4.761850000000001e-05
+      },
+      "commit_preresolution_latency": {
+       "count": 30,
+       "max": 0.00025010099999999997,
+       "mean": 0.00016806900000000002,
+       "median": 0.00016250599999999998,
+       "min": 9.703640000000003e-05,
+       "p25": 0.000147256,
+       "p90": 0.000210505,
+       "p95": 0.00021474799999999998,
+       "p99": 0.00023243200000000003,
+       "p99.9": 0.00023243200000000003
+      },
+      "commit_reply_latency": {
+       "count": 30,
+       "max": 0.000253916,
+       "mean": 0.00012479600000000002,
+       "median": 0.000118502,
+       "min": 7.08103e-05,
+       "p25": 0.000103168,
+       "p90": 0.00016574799999999999,
+       "p95": 0.00016905999999999998,
+       "p99": 0.000190483,
+       "p99.9": 0.000190483
+      },
+      "commit_resolution_latency": {
+       "count": 30,
+       "max": 0.000272989,
+       "mean": 0.00018595099999999998,
+       "median": 0.00017942900000000002,
+       "min": 0.000133514,
+       "p25": 0.00015932999999999998,
+       "p90": 0.00023243200000000003,
+       "p95": 0.000237009,
+       "p99": 0.00024163399999999998,
+       "p99.9": 0.00024163399999999998
+      },
+      "commit_tlog_logging_latency": {
+       "count": 30,
+       "max": 0.0008449550000000001,
+       "mean": 0.000597906,
+       "median": 0.0005662989999999999,
+       "min": 0.00042128600000000005,
+       "p25": 0.000533753,
+       "p90": 0.0007930389999999999,
+       "p95": 0.0008090590000000001,
+       "p99": 0.0008420599999999999,
+       "p99.9": 0.0008420599999999999
+      },
+      "id": "cddd164463fa7f33",
+      "role": "commit_proxy"
+     }
+    ],
+    "run_loop_busy": 0.00359509,
+    "uptime_seconds": 845.009
+   }
+  },
+  "qos": {
+   "batch_performance_limited_by": {
+    "description": "The database is not being saturated by the workload.",
+    "name": "workload",
+    "reason_id": 2
+   },
+   "batch_released_transactions_per_second": 0,
+   "batch_transactions_per_second_limit": 36215900,
+   "limiting_data_lag_storage_server": {
+    "seconds": 0,
+    "versions": 0
+   },
+   "limiting_durability_lag_storage_server": {
+    "seconds": 5.04545,
+    "versions": 5045446
+   },
+   "limiting_queue_bytes_storage_server": 1996,
+   "performance_limited_by": {
+    "description": "The database is not being saturated by the workload.",
+    "name": "workload",
+    "reason_id": 2
+   },
+   "released_transactions_per_second": 6.21713,
+   "throttled_tags": {
+    "auto": {
+     "busy_read": 0,
+     "busy_write": 0,
+     "count": 0,
+     "recommended_only": 0
+    },
+    "manual": {
+     "count": 0
+    }
+   },
+   "transactions_per_second_limit": 21242200.000000004,
+   "worst_data_lag_storage_server": {
+    "seconds": 0,
+    "versions": 0
+   },
+   "worst_durability_lag_storage_server": {
+    "seconds": 5.04545,
+    "versions": 5045446
+   },
+   "worst_queue_bytes_log_server": 205,
+   "worst_queue_bytes_storage_server": 1996
+  },
+  "workload": {
+   "bytes": {
+    "read": {
+     "counter": 8399285656,
+     "hz": 8293.15,
+     "roughness": 7572.15
+    },
+    "written": {
+     "counter": 307093806,
+     "hz": 0,
+     "roughness": 0
+    }
+   },
+   "keys": {
+    "read": {
+     "counter": 62401621,
+     "hz": 26.1998,
+     "roughness": 22.9252
+    }
+   },
+   "operations": {
+    "location_requests": {
+     "counter": 10152,
+     "hz": 0,
+     "roughness": 0
+    },
+    "low_priority_reads": {
+     "counter": 0,
+     "hz": 0,
+     "roughness": 0
+    },
+    "memory_errors": {
+     "counter": 0,
+     "hz": 0,
+     "roughness": 0
+    },
+    "read_requests": {
+     "counter": 3973294,
+     "hz": 9.99994,
+     "roughness": 3.62151
+    },
+    "reads": {
+     "counter": 3973294,
+     "hz": 9.99994,
+     "roughness": 3.62151
+    },
+    "writes": {
+     "counter": 3319650,
+     "hz": 0,
+     "roughness": 0
+    }
+   },
+   "transactions": {
+    "committed": {
+     "counter": 63231,
+     "hz": 0,
+     "roughness": 0
+    },
+    "conflicted": {
+     "counter": 46,
+     "hz": 0,
+     "roughness": 0
+    },
+    "rejected_for_queued_too_long": {
+     "counter": 0,
+     "hz": 0,
+     "roughness": 0
+    },
+    "started": {
+     "counter": 413796,
+     "hz": 6.59996,
+     "roughness": 2.02609
+    },
+    "started_batch_priority": {
+     "counter": 0,
+     "hz": 0,
+     "roughness": 0
+    },
+    "started_default_priority": {
+     "counter": 411430,
+     "hz": 3.79998,
+     "roughness": 0.836729
+    },
+    "started_immediate_priority": {
+     "counter": 2366,
+     "hz": 2.79998,
+     "roughness": 1.62104
+    }
+   }
+  }
+ }
+}

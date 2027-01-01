@@ -103,6 +103,7 @@ mod versions;
 pub use access::{Access, RowBatch};
 pub use arena::Arena;
 pub use batch::{Batch, Conflict, duplicate_of};
+pub use compress::packing_counts;
 pub use database::{Database, Locate, Options};
 pub use failure::{Duplicate, Failure};
 pub use ids::Counter;

@@ -128,6 +128,10 @@ impl Database {
 
     /// Statistics of a table. This waits for a sample if there is none, or if the table has
     /// changed too much since. It returns nothing if the rows cannot be read.
+    ///
+    /// They tell of the moment when the sample was taken, which the server also does by itself
+    /// for tables in use. Changes of up to half the rows since then are not in them, not even in
+    /// the number of rows: who needs that exactly has to take `Txn::count`.
     pub async fn statistics(&self, t: &Arc<Table>) -> Option<Arc<Statistics>> {
         match self.known_statistics(t) {
             Some(s) => Some(s),
@@ -411,11 +415,18 @@ impl Runs {
             runs.complete = false;
             let mut starts = vec![range.begin.clone()];
             if size >= SMALL && n > 1 {
-                let step = (size / n as i64).max(100_000);
+                let step = size / (4 * n as i64) + 1;
                 let points = view.split_points(&range.begin, &range.end, step).await?;
-                let pieces = points.len().saturating_sub(1).min(n);
-                let inner = (1..pieces).map(|i| &points[i * (points.len() - 1) / pieces]);
-                starts.extend(inner.filter(|p| **p < range.end).cloned());
+                let (all, pieces) = (
+                    points.len().saturating_sub(1),
+                    points.len().min(n + 1).saturating_sub(1),
+                );
+                // In the middle of each piece, so that no place counts more than others.
+                let inner = (0..pieces).map(|i| &points[(2 * i + 1) * all / (2 * pieces)]);
+                let inner = inner.filter(|p| **p < range.end).cloned();
+                if pieces > 1 {
+                    starts = inner.collect();
+                }
             }
             // Without places to begin at, the two ends have to do.
             let few = starts.len() < n.min(4);

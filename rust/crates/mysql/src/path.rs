@@ -37,7 +37,7 @@ pub enum Limit<'e> {
 /// Limits that all have to hold.
 type Limited<'e> = Vec<Limit<'e>>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Path<'e> {
     /// Nothing for the primary key.
     pub index: Option<usize>,
@@ -55,6 +55,8 @@ pub struct Path<'e> {
     pub deps: Deps,
     /// The rows come in the order of these columns.
     pub order: Vec<usize>,
+    /// If it has the rows of several paths, these.
+    pub others: Vec<Path<'e>>,
 }
 
 /// What a condition says about a column.
@@ -213,13 +215,7 @@ fn path<'e>(t: &Table, index: Option<usize>, said: &[Said<'e>]) -> Path<'e> {
     let cut = |i: usize| index.is_some_and(|ix| t.def.indexes[ix].prefix(i) > 0);
     let mut p = Path {
         index,
-        equal: vec![],
-        limits: vec![],
-        uses: vec![],
-        point: false,
-        unique: false,
-        deps: 0,
-        order: vec![],
+        ..Path::default()
     };
     for (i, &c) in columns.iter().enumerate() {
         let equal = said.iter().filter_map(|(n, of, s)| match s {
@@ -280,7 +276,24 @@ impl Equal<'_> {
     }
 }
 
-impl Path<'_> {
+impl<'e> Path<'e> {
+    /// One that finds all rows that these find.
+    pub fn union(arms: Vec<Path<'e>>, condition: usize) -> Path<'e> {
+        Path {
+            uses: vec![condition],
+            others: arms,
+            ..Path::default()
+        }
+    }
+
+    /// The paths whose rows it has, which is mostly the path itself.
+    pub fn arms(&self) -> &[Path<'e>] {
+        if self.others.is_empty() {
+            return std::slice::from_ref(self);
+        }
+        &self.others
+    }
+
     /// The columns that have the same value in all rows that come for one row before.
     pub fn fixed(&self, t: &Table) -> Vec<usize> {
         let (columns, _) = key_columns(t, self.index);

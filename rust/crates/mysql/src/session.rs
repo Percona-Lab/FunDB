@@ -10,12 +10,13 @@ use crate::convert::NOTE;
 use crate::error::{error, sent, unsupported};
 use crate::fields;
 use crate::front::{Front, lock};
-use crate::listing::ERROR;
+use crate::listing::{self, ERROR};
 use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task, Values};
-use crate::stats::{About, Counter, One, Reading, Slot, Stats, shown};
-use crate::variables::{Globals, Vars};
+use crate::stats::{About, Counter, One, Slot, Stats, shown};
+use crate::variables::{Change, Globals, Reach, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
-use fundb_parser::{Stmt, deep};
+use fundb_parser::{HintSetVar, ShowStmtType, Stmt, deep};
+use fundb_store::ddl::Requester;
 use fundb_store::{
     Catalog, Database, Done, Failure, Level, LockMode, Mark, OwnedValue, Running, StatementKind,
     Stop, Txn, Value,
@@ -137,6 +138,14 @@ impl Server {
         true
     }
 
+    /// Learns which global values there are now.
+    pub async fn refresh(&self) -> Result<()> {
+        let c = self.db.catalog().await?;
+        // Somebody else may have seen later ones meanwhile.
+        self.globals.follow(&self.db.cached_catalog().unwrap_or(c));
+        Ok(())
+    }
+
     /// The state that new sessions have, see `Session::status`.
     pub fn status(&self) -> u16 {
         Vars::new(&self.globals).map_or(status::AUTOCOMMIT, |v| v.status())
@@ -156,6 +165,15 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// One of a statement that nobody has sent.
+    pub(crate) fn new(shape: Shape) -> Prepared {
+        Prepared {
+            shape: Arc::new(shape),
+            columns: None,
+            limits: vec![],
+        }
+    }
+
     pub fn params(&self) -> usize {
         self.shape.markers.len()
     }
@@ -184,7 +202,7 @@ pub struct Session {
     pub slot: Arc<Slot>,
     /// What is known so far of the statement that runs.
     facts: Facts,
-    pub(crate) id: u64,
+    id: u64,
 }
 
 /// What a statement has done, for statistics.
@@ -328,10 +346,20 @@ async fn drive(
             c.check()?;
             c.recycle(run.pool);
         }
+        run.pause().await?;
         return Ok(0);
     };
     let (mut rows, mut confirmed) = (0, run.txn.is_none());
     while let Some(mut c) = step.next(run).await? {
+        if let Err(e) = run.pause().await {
+            if run.txn.is_some() || run.cx.cut {
+                return Err(e);
+            }
+            // SELECT SLEEP(10) gives 1 then.
+            run.cx.cut = true;
+            step = p.node.start(run)?;
+            continue;
+        }
         let full = rows + c.selection.len() as u64 >= limit;
         let used = match full {
             true => &c.selection[..(limit - rows) as usize],
@@ -416,7 +444,8 @@ fn is_change(s: &Stmt) -> bool {
 }
 
 impl Session {
-    /// A new session. `end` is called if somebody wants it to end.
+    /// A new session with the global values that the server knows. `end` is called if somebody
+    /// wants it to end.
     pub fn new(
         server: &Arc<Server>,
         id: u64,
@@ -464,15 +493,18 @@ impl Session {
     }
 
     /// Starts anew, as COM_RESET_CONNECTION wants it.
-    pub fn reset(&mut self) -> Result<()> {
+    pub async fn reset(&mut self) -> Result<()> {
         self.rollback();
+        self.server.refresh().await?;
         let (user, host) = {
             let s = lock(&self.vars.shared);
             (s.user.clone(), s.host.clone())
         };
+        let before = self.vars.schema_collation;
         self.server.stats.settle(&mut self.vars.own);
         let mut vars = Vars::new(&self.server.globals)?;
         (vars.stats, vars.cipher) = (self.vars.stats.take(), self.vars.cipher.take());
+        vars.schema_collation = before;
         self.vars = vars;
         {
             let mut s = lock(&self.vars.shared);
@@ -563,11 +595,13 @@ impl Session {
     }
 
     pub async fn prepare(&mut self, sql: &[u8]) -> Result<Prepared> {
+        self.vars.notes.clear();
         let done = caught(self.prepare_now(sql)).await;
+        self.end_notes();
         self.recovered(done)
     }
 
-    async fn prepare_now(&mut self, sql: &[u8]) -> Result<Prepared> {
+    pub(crate) async fn prepare_now(&mut self, sql: &[u8]) -> Result<Prepared> {
         let server = self.server.clone();
         let shape = server
             .statements
@@ -584,7 +618,7 @@ impl Session {
         let describe = |vars: &Vars, schema: Option<&Arc<str>>, c: &Arc<Catalog>| {
             statement::describe(&shape, vars, schema, c)
         };
-        let (columns, limits) = match shape.tables || matches!(shape.statements[0], Stmt::Show(_)) {
+        let about = match shape.tables || matches!(shape.statements[0], Stmt::Show(_)) {
             false => describe(&self.vars, self.schema.as_ref(), &NOTHING)?,
             true => {
                 // What the server knows is right nearly always, and errors deserve a second look.
@@ -599,10 +633,11 @@ impl Session {
                 }
             }
         };
+        self.vars.notes.extend(about.notes);
         Ok(Prepared {
             shape,
-            columns,
-            limits,
+            columns: about.columns,
+            limits: about.limits,
         })
     }
 
@@ -712,10 +747,7 @@ impl Session {
             known,
             schema: self.schema.as_deref(),
             text,
-            reading: Reading {
-                ansi_quotes: self.vars.modes.ansi_quotes,
-                no_escapes: self.vars.modes.no_escapes,
-            },
+            reading: self.vars.modes.reading(),
             statement,
         };
         let slow = one.time() >= self.vars.slow_after;
@@ -786,6 +818,10 @@ impl Session {
         }
         self.vars.notes.clear();
         self.vars.own.statement(s);
+        let kept = match shape.hints.is_empty() {
+            true => vec![],
+            false => self.follow_hints(&shape.hints)?,
+        };
         let limit = match shape.time {
             Some(t) => t,
             None if needs_rows(s) => self.vars.select_time,
@@ -802,6 +838,9 @@ impl Session {
             Duration::ZERO => work.await,
             limit => Box::pin(limited(work, limit, &stop)).await,
         };
+        for c in kept {
+            self.vars.change(c)?;
+        }
         match done {
             Ok(()) => Ok(()),
             Err(e) => self.failed(e),
@@ -838,6 +877,57 @@ impl Session {
         done
     }
 
+    /// Sets what the hints SET_VAR want. Returns what to set again after the statement.
+    fn follow_hints(&mut self, hints: &[HintSetVar]) -> Result<Vec<Change>> {
+        let mut wanted: Vec<(String, &HintSetVar)> = vec![];
+        for h in hints {
+            let name = h.var_name.as_str();
+            if self.vars.modes.is_maria() {
+                let hint = format!("SET_VAR({name}={})", h.value.as_str());
+                let text = format!("Optimizer hint syntax error near '{hint}' at line 1");
+                self.vars.note(1064, text);
+                continue;
+            }
+            match self.vars.find(&name.to_lowercase()) {
+                Err(_) => {
+                    let text = format!("Unresolved name '{name}' for SET_VAR hint");
+                    self.vars.note(3128, text);
+                }
+                Ok(v) if !v.hint => {
+                    let text = format!("Variable '{name}' cannot be set using SET_VAR hint.");
+                    self.vars.note(3637, text);
+                }
+                Ok(v) if wanted.iter().any(|w| w.0 == v.name) => {
+                    let text = format!(
+                        "Hint SET_VAR({name}={})  is ignored as conflicting/duplicated",
+                        h.value.as_str()
+                    );
+                    self.vars.note(3126, text);
+                }
+                Ok(v) => wanted.push((v.name.into(), h)),
+            }
+        }
+        let mut kept = vec![];
+        for (name, h) in wanted {
+            let before = self.vars.keep(&name)?;
+            let value = hinted(&h.value.as_str());
+            let set = self.vars.set(&name, Some(&value.get()));
+            match set {
+                Ok(()) => kept.push(before),
+                Err(e) => {
+                    let e = sent(&e);
+                    self.vars.note(e.code as u32, &*e.message);
+                }
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Ends the connection.
+    pub(crate) fn end(&self) {
+        self.server.kill(self.id, false);
+    }
+
     /// Keeps an error for SHOW WARNINGS and passes it on.
     fn failed<T>(&mut self, e: Error) -> Result<T> {
         let told = sent(&e);
@@ -854,6 +944,9 @@ impl Session {
 
     /// Makes the notes of a command the warnings of the statement.
     fn end_notes(&mut self) {
+        if !self.vars.with_notes {
+            self.vars.notes.retain(|w| !is_note(w));
+        }
         self.vars.warned = self.vars.notes.len() as u64;
         self.vars.warnings = std::mem::take(&mut self.vars.notes);
         lock(&self.vars.shared).row_count = 0;
@@ -864,10 +957,20 @@ impl Session {
         self.vars.notes.len().min(u16::MAX as usize) as u16
     }
 
+    /// The instance for statements that change definitions. They wait for a table for as long as
+    /// `lock_wait_timeout` tells.
+    pub(crate) fn definer(&self) -> Database {
+        self.server.db.for_session(Requester {
+            session: self.id,
+            patience: Duration::from_secs(self.vars.number("lock_wait_timeout")),
+            stop: self.stop.clone(),
+        })
+    }
+
     fn settings(&mut self) -> fundb_store::Settings {
         fundb_store::Settings {
             lock_mode: self.vars.lock_mode,
-            lock_wait: Duration::from_secs(self.vars.number("innodb_lock_wait_timeout")),
+            lock_wait: self.vars.lock_wait,
             table_wait: Duration::from_secs(self.vars.number("lock_wait_timeout")),
             stop: self.stop.clone(),
             session: self.id,
@@ -886,7 +989,7 @@ impl Session {
             }
             None => {
                 let mut t = self.server.db.begin().await?;
-                t.settings = settings;
+                t.behave(settings);
                 t
             }
         };
@@ -897,7 +1000,7 @@ impl Session {
         let level = self.vars.next_level.take().unwrap_or(self.vars.level);
         let level = LEVELS[level as usize % LEVELS.len()];
         let only = self.vars.next_read_only.take();
-        let pinned = level == Level::RepeatableRead && self.vars.is_on("innodb_snapshot_isolation");
+        let pinned = level == Level::RepeatableRead && self.vars.snapshot;
         let t = self.renewed().await?;
         t.settings.pinned = pinned;
         t.several();
@@ -947,6 +1050,24 @@ impl Session {
         Ok(())
     }
 
+    /// Prepares for a statement that reads system variables.
+    async fn read_variables(&mut self, shape: &Shape) -> Result<()> {
+        let mut global = false;
+        for (name, of_all) in &shape.system {
+            let Ok(v) = self.vars.find(name) else {
+                continue;
+            };
+            global |= *of_all || v.reach == Reach::Global;
+            if !self.vars.modes.is_maria() {
+                self.vars.notes.extend(v.note());
+            }
+        }
+        match global {
+            true => self.server.refresh().await,
+            false => Ok(()),
+        }
+    }
+
     /// Computes expressions, each of which gives one value.
     pub(crate) async fn compute(
         &mut self,
@@ -983,6 +1104,11 @@ impl Session {
         if change || shape.locks {
             self.may_write()?;
         }
+        if !shape.system.is_empty() {
+            self.read_variables(shape).await?;
+        } else if matches!(task, Task::Show(x) if x.tp == ShowStmtType::Variables) {
+            self.server.refresh().await?;
+        }
         let writes = change || shape.locks || shape.shares;
         let tables = shape.tables || matches!(task, Task::Show(_));
         if tables && !self.open {
@@ -999,6 +1125,8 @@ impl Session {
         answer.set_status(self.status() | follows);
         let server = self.server.clone();
         let exact = matches!(task, Task::Change(Stmt::Insert(_)));
+        // Notes about the text of a prepared statement came when it was prepared.
+        let noted = literals || matches!(task, Task::Values(_));
         let mut numbers = Numbers::default();
         lock(&self.vars.shared).new_insert_id = None;
 
@@ -1013,9 +1141,31 @@ impl Session {
                 Some(r) => r.catalog().clone(),
                 None => NOTHING.clone(),
             };
+            let mut looked: Result<()> = Ok(());
+            if let (Task::Show(x), Some(t)) = (task, txn.as_deref_mut()) {
+                let schema = self.schema.as_deref().unwrap_or_default();
+                let of = listing::auto_table(&catalog, schema, x);
+                let next = match of {
+                    Some(of) => {
+                        server
+                            .db
+                            .next_number(t, of, fundb_store::Counter::Auto)
+                            .await
+                    }
+                    None => Ok(0),
+                };
+                match next {
+                    Ok(n) => self.vars.next_number = n,
+                    Err(e) => looked = Err(e.into()),
+                }
+            }
+            if change && let Err(e) = self.vars.may_change(&catalog) {
+                break Err(e);
+            }
             let mut said = Said::default();
             let given = Values { values, literals };
             let mut plan = || {
+                looked.clone()?;
                 server.statements.plan(
                     &server.db,
                     shape,
@@ -1029,6 +1179,11 @@ impl Session {
                 )
             };
             let mut plan_made = deep(&mut plan);
+            if plan_made.as_ref().is_ok_and(|p| p.unsafe_rows)
+                && self.vars.is_on("sql_safe_updates")
+            {
+                plan_made = Err(error(1175, UNSAFE));
+            }
             if let Ok(p) = &plan_made
                 && !p.missing().is_empty()
             {
@@ -1043,7 +1198,7 @@ impl Session {
                     _ => Err(e),
                 },
                 Ok(plan) => {
-                    let mut front = self.vars.front(now, change);
+                    let mut front = self.vars.front(now, change && !plan.ignore);
                     front.tables = plan.tables.clone();
                     let rows = matches!(plan.purpose, Purpose::Rows);
                     let found = answer.counts_found();
@@ -1076,15 +1231,8 @@ impl Session {
                     let left = match left {
                         Ok(Some(ran)) => {
                             let about = (&plan.purpose, found);
-                            self.vars.notes.extend_from_slice(&plan.notes);
-                            if let Purpose::Insert(i) = plan.purpose
-                                && literals
-                            {
-                                let old = (0..i.old_values).map(|_| Raised {
-                                    code: 1287,
-                                    text: OLD_VALUES.into(),
-                                });
-                                self.vars.notes.extend(old);
+                            if noted {
+                                self.vars.notes.extend_from_slice(&plan.notes);
                             }
                             let before = std::mem::take(&mut self.vars.warnings);
                             let before = (before, self.vars.warned);
@@ -1145,6 +1293,21 @@ impl Session {
     }
 }
 
+/// The value in a hint: a number, perhaps with a unit, or a text.
+fn hinted(t: &str) -> OwnedValue {
+    let digits = t.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = ["", "k", "m", "g", "t", "p", "e"];
+    let unit = unit
+        .iter()
+        .position(|u| t[digits.len()..].eq_ignore_ascii_case(u));
+    let n = digits.parse::<i64>().ok().zip(unit);
+    let n = n.and_then(|(n, u)| n.checked_mul(1 << (10 * u)));
+    match n {
+        Some(n) => Value::int(n).to_owned(),
+        None => Value::string(t.as_bytes()).to_owned(),
+    }
+}
+
 /// Ends a statement that takes longer than it may.
 async fn limited(
     work: impl Future<Output = Result<()>>,
@@ -1171,9 +1334,7 @@ fn text_of(s: &Stmt) -> &[u8] {
     s.text().map_or(&[], |t| t.original())
 }
 
-const OLD_VALUES: &str = "'VALUES function' is deprecated and will be removed in a future \
-    release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) \
-    in the ON DUPLICATE KEY UPDATE clause with alias.col instead";
+const UNSAFE: &str = "You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. ";
 
 /// Notes what functions and SHOW WARNINGS tell about the last statement, and makes its answer.
 fn ended(
@@ -1181,8 +1342,14 @@ fn ended(
     (purpose, found): (&Purpose, bool),
     ran: &Ran,
     numbers: &Numbers,
-    said: Said,
+    mut said: Said,
 ) -> Outcome {
+    if !vars.with_notes {
+        let before = said.warnings.len();
+        said.warnings.retain(|w| !is_note(w));
+        said.count -= (before - said.warnings.len()) as u64;
+        vars.notes.retain(|w| !is_note(w));
+    }
     let c = ran.counts;
     let mut shared = lock(&vars.shared);
     let given = shared.new_insert_id.take();
@@ -1222,19 +1389,16 @@ fn ended(
             if found && i.update {
                 o.affected += c.found - c.updated;
             }
-            let last = numbers.last;
+            let last = numbers.last.unwrap_or(0);
             let alone = i.update && done == 1;
-            o.insert_id = match (given, last, numbers.first()) {
+            o.insert_id = match (given, numbers.used) {
                 _ if !i.numbered => 0,
-                (Some(n), _, _) => n,
-                (_, None, _) => 0,
-                (_, Some(n), None) => n,
-                (_, Some(n), _) if o.affected == 0 || alone => n,
-                (_, _, Some(first)) => first,
+                (Some(n), _) => n,
+                (_, Some(first)) if o.affected > 0 && !alone => first,
+                _ => last,
             };
             if given.is_none()
-                && numbers.used
-                && let Some(first) = numbers.first()
+                && let Some(first) = numbers.used
             {
                 shared.last_insert_id = first;
             }

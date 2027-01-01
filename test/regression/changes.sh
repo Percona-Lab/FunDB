@@ -43,6 +43,7 @@ wait "${JOBS[@]}"; JOBS=()
 DIR=$OUT/changes.cluster
 scripts() { FDB_PORT=$((PORT + 50)) "$ROOT/scripts/cluster.sh" "$@"; }
 rm -rf "$DIR"; scripts start "$DIR" > "$OUT/changes.cluster.log" 2>&1 || { cat "$OUT/changes.cluster.log" >&2; exit 1; }
+sleep 5 # the first commits come while it still chooses its processes
 way "new seed" "$SEED" "$SECONDS_EACH" A=1
 way "another new seed" $((SEED + 1)) "$SECONDS_EACH" A=1
 way "reads from the history" $((SEED + 2)) "$SECONDS_EACH" FUNDB_TEST_LONG=1

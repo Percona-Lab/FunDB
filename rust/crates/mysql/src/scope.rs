@@ -12,7 +12,7 @@ use fundb_parser::{
 };
 use fundb_store::catalog::ColumnType;
 use fundb_store::table::Table;
-use fundb_store::{Catalog, OwnedValue};
+use fundb_store::{Catalog, OwnedValue, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,6 +20,10 @@ use std::sync::Arc;
 pub trait Variables {
     /// @@name or @@global.name
     fn system(&self, name: &str, global: bool) -> Result<OwnedValue>;
+    /// The type of a variable that has the value `v`.
+    fn system_type(&self, name: &str, v: &Value) -> Type;
+    /// @@session.name
+    fn of_session(&self, name: &str) -> Result<OwnedValue>;
     /// A table of `information_schema` or the like, with its rows.
     fn rows_of(&self, binder: &Binder, schema: &str, name: &str) -> Result<Option<Source>>;
 }
@@ -55,6 +59,8 @@ pub struct Binder<'s> {
     pub uses: Vec<Arc<Table>>,
     /// The plan depends on something that can change at any time.
     pub volatile: bool,
+    /// A table has columns that are computed, see `computed`.
+    pub indexed: bool,
     /// The statement sets user variables.
     pub assigns: bool,
     /// The queries around the present place, innermost last.
@@ -71,7 +77,6 @@ pub struct Binder<'s> {
     /// What VALUES(column) stands for: the first register of the new row, as a source.
     pub new_row: Option<u32>,
     /// How many of them there are.
-    pub old_values: u32,
     /// The name without a table that was last found nowhere, and how deep it was.
     pub lost: Option<(String, usize)>,
 }
@@ -321,6 +326,15 @@ impl Binder<'_> {
             {
                 return Ok(e);
             }
+            if let Found::Column(src, c) = found
+                && bare
+                && at == top
+                && s.clause == GROUP
+                && let Ok(Some(e)) = s.alias(&name)
+                && e.column().map(|x| (x.source, x.column)) != Some((src, c))
+            {
+                self.warn(1052, format!("Column '{name}' in {GROUP} is ambiguous"));
+            }
             let Found::Column(src, c) = found else {
                 if at < top
                     && let Some(e) = self.outer_alias(at, n)?
@@ -340,11 +354,7 @@ impl Binder<'_> {
                     item: None,
                 });
             }
-            return Ok(if at < top {
-                self.from_outside(at, e)
-            } else {
-                e
-            });
+            return Ok(if at < top { self.brought_in(at, e) } else { e });
         }
         let here = &self.scopes[top];
         if bare
@@ -411,11 +421,11 @@ impl Binder<'_> {
             ));
         }
         let e = o.e.clone();
-        Ok(Some(self.from_outside(at, e)))
+        Ok(Some(self.brought_in(at, e)))
     }
 
     /// Makes a value of the query number `at` available in the innermost one.
-    pub fn from_outside(&mut self, at: usize, e: Expr) -> Expr {
+    pub fn brought_in(&mut self, at: usize, e: Expr) -> Expr {
         for s in &mut self.scopes[at + 2..] {
             s.block.deep = true;
         }
@@ -498,6 +508,7 @@ impl Binder<'_> {
         let hidden = t.hidden_key().map(|(c, _)| c);
         let mut columns = Vec::with_capacity(t.def.columns.len());
         for (i, c) in t.def.columns.iter().enumerate() {
+            self.indexed |= !c.generated.is_empty();
             let strange = matches!(
                 c.kind,
                 ColumnType::Json
@@ -507,7 +518,7 @@ impl Binder<'_> {
                     | ColumnType::Inet4
                     | ColumnType::Inet6
             );
-            if strange || !c.generated.is_empty() {
+            if strange {
                 return Err(unsupported(format!(
                     "the type of the column {}.{}",
                     t.name, c.name
@@ -739,10 +750,7 @@ impl Binder<'_> {
                 });
             }
         }
-        let part = crate::query::Part {
-            block: s.block,
-            distinct: false,
-        };
+        let part = crate::query::Part::from(s.block);
         let mut source = Source::new("", "", What::Derived(vec![part]), columns);
         source.joined = true;
         let mut all = self.add(source)?;
@@ -890,10 +898,7 @@ pub fn derived(
 ) -> Result<Source> {
     let first = &parts[0].block.out;
     if !names.is_empty() && names.len() != first.len() {
-        return Err(error(
-            1353,
-            "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
-        ));
+        return Err(other_names());
     }
     let mut columns: Vec<SourceColumn> = vec![];
     for (i, o) in first.iter().enumerate() {
@@ -905,12 +910,21 @@ pub fn derived(
         if t.is_null() {
             t.kind = fundb_store::Kind::Bytes;
         }
+        t.varying |= o.e.column().is_none();
         if t.compares_as_text() {
             t.firm = crate::types::Firm::Implicit;
         }
         columns.push(SourceColumn::new(name, t));
     }
     Ok(Source::new(alias, "", What::Derived(parts), columns))
+}
+
+/// The error for a list of names that does not have one for each column.
+pub fn other_names() -> fundb_engine::Error {
+    error(
+        1353,
+        "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts",
+    )
 }
 
 fn check_hints(hints: &[IndexHint], t: &Table, alias: &str) -> Result<()> {

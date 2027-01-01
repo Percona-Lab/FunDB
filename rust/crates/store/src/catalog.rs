@@ -473,6 +473,8 @@ stored! {
         /// Whether it is a STORED one.
         stored: bool,
         collation: Collated,
+        /// The statement named the collation, which is shown then.
+        collated: bool,
         /// Of ENUM and SET.
         members: Vec<String>,
         /// Width to show, for `zerofill` and TINYINT(1).
@@ -516,6 +518,8 @@ stored! {
         /// Which columns were declared DESC. Entries ascend in any case.
         desc: Vec<bool>,
         comment: String,
+        /// USING BTREE was written, which changes nothing.
+        btree: bool,
         /// Not to be used by queries.
         invisible: bool,
         state: IndexState,
@@ -590,6 +594,12 @@ stored! {
         /// For new columns.
         collation: Collated,
         comment: String,
+        /// Hints for other storage engines by their names.
+        options: Vec<(String, String)>,
+        /// What `Index` has for others about the primary key.
+        key_comment: String,
+        key_btree: bool,
+        key_desc: Vec<bool>,
         checks: Vec<Check>,
         view: Option<View>,
         sequence: Option<Sequence>,
@@ -968,6 +978,15 @@ stored! {
     Freed {
         tenant: i64,
         since: Moment,
+    }
+
+    /// The global value of a system variable.
+    Setting {
+        /// `\N` for NULL, or the text that the front end makes of it.
+        value: String,
+        /// When and by whom it was set.
+        time: Moment,
+        user: String,
     }
 
     /// Settings of long and large transactions.
