@@ -191,6 +191,9 @@ func (j *joins) query() string {
 	where := j.where(of, 2)
 	switch j.IntN(6) {
 	case 0:
+		if j.IntN(3) == 0 {
+			return fmt.Sprintf("%sSELECT COUNT(*), SUM(%s) FROM %s WHERE %s", head, j.subquery(of, 1), from, where)
+		}
 		return fmt.Sprintf("%sSELECT COUNT(*), SUM(%s.a), MAX(%s.b) FROM %s WHERE %s", head, a, of[len(of)-1], from, where)
 	case 1:
 		return fmt.Sprintf("%[1]sSELECT %[2]s.a, COUNT(*) FROM %[3]s WHERE %[4]s GROUP BY %[2]s.a ORDER BY %[2]s.a", head, a, from, where)
@@ -201,6 +204,10 @@ func (j *joins) query() string {
 			columns = append(columns, fmt.Sprintf("%s.%s %s%s", x, c, x, c))
 			order = append(order, fmt.Sprint(len(columns)))
 		}
+	}
+	if j.IntN(4) == 0 {
+		columns = append(columns, j.subquery(of, 1)+" q")
+		order = append([]string{fmt.Sprint(len(columns))}, order...)
 	}
 	for _, x := range of {
 		order = append(order, "HEX("+x+".s)") // texts can be equal and not the same

@@ -41,6 +41,10 @@ async fn exists_beside_other_conditions() {
         assert!(n <= 1800, "{sql}: {n}");
         c.is(&sql, &["320|144000"]).await;
     }
+    // What was found out is there after sorting too.
+    let order = "k IN (SELECT k FROM b)";
+    let sql = format!("SELECT id, {order} FROM a WHERE id < 5 ORDER BY {order}, id");
+    c.is(&sql, &["1|NULL", "3|NULL", "2|1", "4|1"]).await;
     // By the index for the few rows that need it.
     let sql = "SELECT id, EXISTS (SELECT * FROM b WHERE b.d=a.k) FROM a WHERE id IN (3, 9, 800)";
     assert!(read(&mut c, sql).await <= 6);

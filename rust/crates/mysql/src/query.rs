@@ -502,14 +502,18 @@ impl Subquery {
         }
     }
 
-    /// Finds out again which sources it reads.
-    fn renew(&mut self) {
+    /// What it reads of the block that it is in.
+    pub fn inputs(&self) -> impl Iterator<Item = &Expr> {
         let of: &[Expr] = match &self.kind {
             SubqueryKind::Member { of, .. } => of,
             _ => &[],
         };
-        let outer = self.block.outer.iter().map(|o| &o.e);
-        let sources = outer.chain(of).fold(0, |d, e| d | e.deps & SOURCES);
+        self.block.outer.iter().map(|o| &o.e).chain(of)
+    }
+
+    /// Finds out again which sources it reads.
+    fn renew(&mut self) {
+        let sources = self.inputs().fold(0, |d, e| d | e.deps & SOURCES);
         self.deps = self.deps & !SOURCES | sources;
     }
 }

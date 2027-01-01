@@ -112,6 +112,7 @@ impl<'e> Needs<'e> {
 
     /// Adds what an expression reads. `have` has the subqueries that were computed.
     pub fn add(&mut self, e: &Expr, have: Option<&Layout>) {
+        let has = |l: Leaf| have.is_some_and(|h| h.at.contains_key(&l));
         e.walk(&mut |x| match &x.node {
             Node::Column(c) if c.source != crate::query::RESULT => {
                 self.leaves.insert(Leaf::Column(c.source, c.column));
@@ -119,8 +120,12 @@ impl<'e> Needs<'e> {
             Node::Aggregate(n) => {
                 self.leaves.insert(Leaf::Aggregate(*n));
             }
-            Node::Windowed(n) if have.is_some_and(|l| l.at.contains_key(&Leaf::Windowed(*n))) => {
+            Node::Windowed(n) if has(Leaf::Windowed(*n)) => {
                 self.leaves.insert(Leaf::Windowed(*n));
+            }
+            // One that a source stands for.
+            Node::Subquery(n) if x.deps & SUBQUERY == 0 && has(Leaf::Subquery(*n)) => {
+                self.leaves.insert(Leaf::Subquery(*n));
             }
             _ => {}
         });
@@ -139,12 +144,7 @@ impl<'e> Needs<'e> {
 
 /// What a subquery needs of the block that it is in.
 fn inputs(b: &Block, n: u32) -> impl Iterator<Item = &Expr> {
-    let q = &b.subqueries[n as usize];
-    let of = match &q.kind {
-        SubqueryKind::Member { of, .. } => &of[..],
-        _ => &[],
-    };
-    q.block.outer.iter().map(|o| &o.e).chain(of)
+    b.subqueries[n as usize].inputs()
 }
 
 /// What has to be copied so that other rows have these leaves from register `base` on, and the
@@ -583,7 +583,7 @@ impl Planner<'_> {
             reverse: c.reverse,
             limit: 0,
             partial: early,
-            once: !locking && self.depth == 0 && !matches!(c.how, How::Lookup),
+            once: !locking,
         }
     }
 

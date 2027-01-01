@@ -261,7 +261,11 @@ impl Build {
         let before = b.sources.len();
         for n in list {
             let q = &b.subqueries[n as usize];
-            if q.deps & SUBQUERY == 0 || b.sources.len() >= MOST_MERGED || reads(b, n) {
+            let same = q.deps & SOURCES == 0; // it runs once anyway
+            let joined = q.deps & SUBQUERY == 0;
+            // Another part of the expression can tell that a value which fails is not needed.
+            let fails = q.inputs().any(|e| !e.is_quiet());
+            if same || joined || fails || b.sources.len() >= MOST_MERGED || reads(b, n) {
                 continue;
             }
             if !matches!(q.kind, SubqueryKind::Value) {
@@ -684,14 +688,11 @@ fn add_answer(b: &mut Block, n: u32, mut s: Source, value: Expr, once: bool) {
 /// Whether another subquery needs the value of this one.
 fn reads(b: &Block, n: u32) -> bool {
     let mut found = false;
-    let mut find =
-        |e: &Expr| e.walk(&mut |e| found |= matches!(e.node, Node::Subquery(m) if m == n));
-    for q in &b.subqueries {
-        q.block.outer.iter().for_each(|o| find(&o.e));
-        if let SubqueryKind::Member { of, .. } = &q.kind {
-            of.iter().for_each(&mut find);
-        }
-    }
+    let find = |e: &Expr| e.walk(&mut |e| found |= matches!(e.node, Node::Subquery(m) if m == n));
+    b.subqueries
+        .iter()
+        .flat_map(Subquery::inputs)
+        .for_each(find);
     found
 }
 
