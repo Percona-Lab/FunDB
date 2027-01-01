@@ -104,6 +104,18 @@ pub fn answers_native(stored: &[u8], salt: &Salt, answer: &[u8]) -> bool {
     valid
 }
 
+/// Proves to a client of MariaDB, which has the same password, that `certificate` belongs to this
+/// server. Nobody has to sign it then.
+pub fn vouch(stored: &[u8], salt: &Salt, certificate: &[u8; 32]) -> Option<String> {
+    let all = sha256(&[&from_hex(stored)?, salt, certificate]);
+    let digits: String = all.iter().map(|b| format!("{b:02X}")).collect();
+    Some(format!("\x01{digits}"))
+}
+
+pub fn fingerprint(certificate: &[u8]) -> [u8; 32] {
+    *sha256(&[certificate])
+}
+
 fn from_hex(s: &[u8]) -> Option<[u8; 20]> {
     let s: &[u8; 40] = s.strip_prefix(b"*")?.try_into().ok()?;
     let digit = |c: u8| (c as char).to_digit(16);
@@ -298,6 +310,20 @@ mod tests {
         (0..s.len() / 2)
             .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn vouching() {
+        // Recorded from MariaDB 12.3.4, for the password `secret`.
+        let salt = unhex("5a4d5236562d7b4a3d32225258442a455e284875");
+        let certificate = "b2a3b29abc5a28c431d1efedaa7695e702d8828ec996b2febada0d0210d126aa";
+        let proof = vouch(
+            b"*14E65567ABDB5135D0CFD9A70B3032C179A49EE7",
+            &salt.try_into().unwrap(),
+            &unhex(certificate).try_into().unwrap(),
+        );
+        let recorded = "\x01FDB46E6EA5C3CBE986C235A552EF21F47E8D5BD555841AD3501612936F485205";
+        assert_eq!(proof.unwrap(), recorded);
     }
 
     #[test]

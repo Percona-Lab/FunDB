@@ -28,6 +28,17 @@ impl SqlError {
         SqlError::new(1043, "Bad handshake")
     }
 
+    pub(crate) fn old_client() -> SqlError {
+        SqlError::new(
+            1251,
+            "Client does not support authentication protocol requested by server; consider upgrading MySQL client",
+        )
+    }
+
+    pub(crate) fn arguments(of: &str) -> SqlError {
+        SqlError::new(1210, format!("Incorrect arguments to {of}"))
+    }
+
     pub(crate) fn unknown_command() -> SqlError {
         SqlError::new(1047, "Unknown command")
     }

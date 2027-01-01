@@ -1,6 +1,7 @@
 //! Exchanges byte by byte.
 
 mod raw;
+mod recorded;
 mod toy;
 
 use fundb_wire::protocol::{capability as cap, command, status};
@@ -40,13 +41,13 @@ fn eof(status: u16) -> Vec<u8> {
 #[tokio::test]
 async fn simple_commands() {
     let mut c = client(USUAL).await;
-    for kind in [command::PING, command::INIT_DB, command::RESET_CONNECTION] {
+    for kind in [command::PING, command::RESET_CONNECTION] {
         assert_eq!(c.ask(kind, b"", 1).await, [OK]);
     }
-    assert_eq!(
-        error(&c.ask(command::INIT_DB, b"nothing", 1).await[0]),
-        1049
-    );
+    for (name, number) in [(&b""[..], 1046), (b"nothing", 1049)] {
+        assert_eq!(error(&c.ask(command::INIT_DB, name, 1).await[0]), number);
+    }
+    assert_eq!(c.ask(command::INIT_DB, b"two", 1).await, [OK]);
     assert_eq!(
         c.ask(command::STATISTICS, b"", 1).await,
         [b"Uptime: 1  Threads: 1"]
@@ -105,6 +106,7 @@ async fn several_statements() {
         error(&c.ask(command::SET_OPTION, &[2, 0], 1).await[0]),
         1047
     );
+    assert_eq!(error(&c.ask(command::SET_OPTION, &[0], 1).await[0]), 1835);
     assert_eq!(c.ask(command::PING, b"", 1).await, [OK]);
 }
 
@@ -120,7 +122,7 @@ async fn session_tracking() {
     let changes = [
         &b"\0\x0e\x0aautocommit\x02ON"[..],
         b"\x01\x06\x05other",
-        b"\x02\x02\x011",
+        b"\x02\x011",
         b"\x03\x2a\0\x2800000000-0000-0000-0000-000000000001:1-5",
         b"\x04\x1d\x1cSTART TRANSACTION READ ONLY;",
         b"\x05\x09\x08T_______",
@@ -447,7 +449,7 @@ async fn hanging_up() {
     let all = c.ask(command::QUERY, b"quit", 1).await;
     assert_eq!(all, [OK]);
     let (seq, last) = c.read().await;
-    assert_eq!((seq, error(&last)), (1, 4031));
+    assert_eq!((seq, error(&last)), (0, 4031)); // it answers nothing
     assert!(c.next().await.is_none());
 }
 
@@ -491,18 +493,20 @@ async fn slow_clients() {
 #[tokio::test]
 async fn wrong_packets() {
     let w = world(|c| c.max_packet = 1000);
-    for (bytes, number) in [
-        (packet(0, &[3; 1001]), 1153),
-        (vec![0xff, 0xff, 0xff, 0], 1153),
-        (packet(1, &[command::PING]), 1156),
+    // The number of an error follows that of its packet, or is the one that was expected.
+    for (bytes, answer) in [
+        (packet(0, &[3; 1000]), (1, 1153)),
+        (vec![0xff, 0xff, 0xff, 0], (1, 1153)),
+        (packet(1, &[command::PING]), (0, 1156)),
     ] {
         let mut c = Client::log_in(connect(&w).0, USUAL).await;
         c.write(&bytes).await;
-        assert_eq!(error(&c.read().await.1), number);
+        let (seq, p) = c.read().await;
+        assert_eq!((seq, error(&p)), answer);
         assert!(c.next().await.is_none());
     }
     let mut c = Client::log_in(connect(&w).0, USUAL).await;
-    assert_eq!(c.ask(command::QUERY, &[b'x'; 999], 5).await.len(), 5);
+    assert_eq!(c.ask(command::QUERY, &[b'x'; 998], 5).await.len(), 5);
 }
 
 #[tokio::test]
@@ -516,7 +520,7 @@ async fn logins_that_fail() {
         (packet(1, &[1, 2, 3]), Some(1043)),
         (
             packet(1, &raw::response(USUAL & !cap::PROTOCOL_41, "lean")),
-            Some(1043),
+            Some(1251),
         ),
         (packet(1, &raw::response(USUAL, "lean")[..40]), Some(1043)),
         (packet(2, &raw::response(USUAL, "lean")), Some(1156)),
@@ -551,4 +555,46 @@ async fn nothing_slips_in_before_tls() {
     c.write(&[packet(1, &login[..32]), packet(2, &login)].concat())
         .await;
     assert!(served.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn bulk_operations() {
+    let w = World::new(toy::mariadb());
+    let capabilities = USUAL & !cap::LONG_PASSWORD;
+    let bulk = cap::extended::BULK_OPERATIONS;
+    let sets = [
+        &[1, 0, 0, 0, 128, 0, 8, 0, 0xf6, 0][..],
+        &[&[0][..], &7u64.to_le_bytes(), b"\0\x041.50"].concat(),
+        &[1, 2],
+        &[3, 0, 2, b'1', b'0'],
+    ]
+    .concat();
+    let mut c = Client::log_in_with(connect(&w).0, capabilities, bulk).await;
+    c.ask(command::STMT_PREPARE, b"echo ? ?", 3).await;
+    let all = c.ask(command::STMT_BULK_EXECUTE, &sets, 7).await;
+    let rows = all[3..6].iter().map(|row| {
+        let row = String::from_utf8(row[2..].to_vec()).unwrap();
+        row.replace(|c: char| c.is_control(), " ")
+    });
+    assert_eq!(
+        rows.collect::<Vec<_>>(),
+        [
+            " 7,1.50 [Value, Value]",
+            " NULL,NULL [Value, Default]",
+            " NULL,10 [Ignored, Value]"
+        ]
+    );
+    // Results for each set need another capability, and everything needs the first one.
+    let mut each = sets.clone();
+    each[4] |= 64;
+    let all = c.ask(command::STMT_BULK_EXECUTE, &each, 1).await;
+    assert_eq!(error(&all[0]), 1295);
+    let mut c = Client::log_in_with(connect(&w).0, capabilities, 0).await;
+    c.ask(command::STMT_PREPARE, b"echo ? ?", 3).await;
+    let all = c.ask(command::STMT_BULK_EXECUTE, &sets, 1).await;
+    assert_eq!(error(&all[0]), 1295);
+    // A server like MySQL does not know the command.
+    let mut c = client(USUAL).await;
+    let all = c.ask(command::STMT_BULK_EXECUTE, &sets, 1).await;
+    assert_eq!(error(&all[0]), 1047);
 }

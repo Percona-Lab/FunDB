@@ -24,13 +24,13 @@ mod tls;
 
 pub use auth::{Digest, LoginKey, Plugin, hash_password, matches_password};
 pub use channel::Timeouts;
-pub use columns::{Column, Columns};
+pub use columns::{Column, Columns, UNIT_RESULTS};
 pub use conn::{Config, Dump, Handler, Prepared, Query, refuse, serve};
 pub use error::{Error, SqlError};
 pub use link::Link;
 pub use listen::SocketFile;
 pub use login::{Account, Attributes, Login};
-pub use params::{ParamType, Params};
+pub use params::{Given, ParamType, Params, Set, Sets};
 pub use pipe::Stream;
 pub use reply::{Change, Done, Events, LocalFile, Reply, Rows};
 pub use tls::TlsConfig;

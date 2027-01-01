@@ -122,7 +122,9 @@ def with_connector(pure):
             p.execute("types")
             check_types(p.fetchall(), what + " prepared")
         args = [1, -(2**40), 1.5, "Grüße", b"\0\xff", None, D("-12.50"), datetime.date(2026, 12, 28), datetime.datetime(2026, 12, 28, 1, 2, 3, 4),
-                span(days=1, hours=2), "z" * 20_000]
+                "z" * 20_000]
+        if pure:  # the C library sends times that are out of range, which MySQL 9.7 refuses, too
+            args.append(span(days=1, hours=2))
         for _ in range(3):
             p.execute("echo " + "? " * len(args), args)
             rows = p.fetchall()
@@ -130,9 +132,9 @@ def with_connector(pure):
             same([r[2] for r in rows[5:7]], [None, "-12.50"], what)
             same(rows[7][2][:10], "2026-12-28", what)
             same(rows[8][2], "2026-12-28 01:02:03.000004", what)
-            if pure:  # the C library sends other times than it was given
-                same(rows[9][2][:8], "26:00:00", what)
-            same(rows[10][3], 20_000, what)
+            same(rows[9][3], 20_000, what)
+            if pure:
+                same(rows[10][2], "26:00:00.000000", what)
         big = b"b" * 20_000_000
         p.execute("echo ? ?", (big, 5))
         same([r[3] for r in p.fetchall()], [20_000_000, 1], what)

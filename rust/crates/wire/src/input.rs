@@ -98,7 +98,7 @@ impl Input {
     }
 
     /// The place of the next payload, which then counts as used. Returns None if it has not
-    /// arrived completely. Its packets are numbered from `seq`, unless that is None.
+    /// arrived completely, and fails if it has `limit` bytes or more. Its packets are numbered from `seq`, unless that is None.
     pub fn packet(
         &mut self,
         seq: &mut u8,
@@ -117,7 +117,7 @@ impl Input {
             if ordered && s != *seq {
                 return Err(Fault::OutOfOrder);
             }
-            if self.joined + n > limit {
+            if self.joined + n >= limit {
                 return Err(Fault::TooLarge);
             }
             if self.end - header - 4 < n {
@@ -180,9 +180,9 @@ mod tests {
             Err(Fault::OutOfOrder)
         ));
         assert!(matches!(
-            input.packet(&mut 0, false, 2),
+            input.packet(&mut 0, false, 3),
             Err(Fault::TooLarge)
         ));
-        assert!(matches!(input.packet(&mut 0, false, 3), Ok(Some(_))));
+        assert!(matches!(input.packet(&mut 0, false, 4), Ok(Some(_))));
     }
 }

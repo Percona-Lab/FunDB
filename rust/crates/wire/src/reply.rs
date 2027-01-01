@@ -5,7 +5,8 @@ use crate::codec::{self, Reader, put_bytes, put_number};
 use crate::columns::{Columns, put_count};
 use crate::error::Error;
 use crate::link::Link;
-use crate::protocol::{capability as cap, status};
+use crate::protocol::capability::{self as cap, extended};
+use crate::protocol::status;
 use fundb_store::Value;
 use std::io;
 use std::sync::Arc;
@@ -34,7 +35,9 @@ pub struct Done<'a> {
     pub warnings: u16,
     /// A message such as `Records: 3  Duplicates: 0  Warnings: 0`.
     pub info: &'a str,
-    /// What has changed in the session, for clients that want to know.
+    /// What has changed in the session, for clients that want to know. MySQL tells variables
+    /// first, then the schema, the state, GTIDs, the state of the transaction and its
+    /// characteristics.
     pub changes: &'a [Change<'a>],
     /// Another result follows.
     pub more: bool,
@@ -71,6 +74,10 @@ pub struct Reply<'a> {
     pub(crate) binary: bool,
     /// Where rows are kept if the client wants a cursor, and how many bytes at most.
     pub(crate) cursor: Option<(&'a mut Option<Held>, usize)>,
+    /// The columns of a prepared statement that the client was told last.
+    pub(crate) known: Option<&'a mut Known>,
+    /// A result with rows has begun.
+    has_rows: bool,
     /// What the client sent after this command.
     pub(crate) rest: &'a [u8],
     /// Whether `rest` was moved to the channel.
@@ -91,6 +98,8 @@ impl<'a> Reply<'a> {
             status,
             binary: false,
             cursor: None,
+            known: None,
+            has_rows: false,
             rest,
             rest_taken: false,
             receiving: false,
@@ -137,6 +146,10 @@ impl<'a> Reply<'a> {
         if let Some((held, _)) = &mut self.cursor {
             **held = None;
         }
+        if let Some(known) = &mut self.known {
+            **known = None;
+        }
+        self.has_rows = false;
         true
     }
 
@@ -151,12 +164,21 @@ impl<'a> Reply<'a> {
         self.complete = !done.more;
     }
 
-    /// Begins a result with rows.
+    /// Begins a result with rows. Clients that want an EOF after the columns get `status` with it:
+    /// MySQL has MORE_RESULTS there already if another result follows.
     pub fn rows<'r>(&'r mut self, columns: &'r Columns) -> Rows<'r, 'a> {
         let optional = self.channel.has(cap::OPTIONAL_RESULTSET_METADATA);
-        self.channel
-            .put(|out| put_count(out, columns.len(), optional));
-        put_definitions(self.channel, columns);
+        let caches = self.channel.extended & extended::CACHE_METADATA != 0;
+        let is_known = caches && !self.learn(columns);
+        self.channel.put(|out| {
+            put_count(out, columns.len(), optional);
+            if caches {
+                out.push(!is_known as u8);
+            }
+        });
+        if !is_known {
+            put_definitions(self.channel, columns);
+        }
         let held = self.cursor.is_some();
         if let Some((held, _)) = &mut self.cursor {
             **held = Some(Held::default());
@@ -168,6 +190,21 @@ impl<'a> Reply<'a> {
             columns,
             held,
         }
+    }
+
+    /// Remembers what the client knows now. Returns whether that is new to it.
+    fn learn(&mut self, columns: &Columns) -> bool {
+        let first = !std::mem::replace(&mut self.has_rows, true);
+        let Some(known) = &mut self.known else {
+            return true;
+        };
+        let same = |k: &Arc<[u8]>| Arc::ptr_eq(k, &columns.packets) || *k == columns.packets;
+        if first && known.as_ref().is_some_and(same) {
+            return false;
+        }
+        // After several results, clients do not agree on which of them they know.
+        **known = first.then(|| columns.packets.clone());
+        true
     }
 
     /// Asks the client for a file, as LOAD DATA LOCAL does. This needs the capability
@@ -278,6 +315,9 @@ fn lost(e: Error) -> io::Error {
     }
 }
 
+/// Packets with descriptions of columns, None if the client does not have them.
+pub(crate) type Known = Option<Arc<[u8]>>;
+
 fn put_definitions(c: &mut Channel, columns: &Columns) {
     codec::put_packets(&mut c.output, &columns.packets, &mut c.seq);
 }
@@ -316,7 +356,7 @@ impl Change<'_> {
         let (kind, parts): (u8, &[&str]) = match self {
             Change::Variable { name, value } => (0, &[name, value]),
             Change::Schema(name) => (1, &[name]),
-            Change::State => (2, &["1"]),
+            Change::State => return out.extend_from_slice(&[2, 1, b'1']),
             Change::Gtids(set) => {
                 out.push(3);
                 // The first byte tells how they are encoded: as text.

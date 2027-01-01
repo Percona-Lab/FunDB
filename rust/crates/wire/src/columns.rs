@@ -5,6 +5,7 @@ use crate::protocol::{flag, typ};
 use fundb_store::value::{Kind, Value};
 use fundb_store::{datetime, decimal};
 use std::io::Write;
+use std::sync::{Arc, LazyLock};
 
 /// What a client is told about a column.
 #[derive(Clone, Copy, Debug, Default)]
@@ -32,9 +33,22 @@ pub struct Column<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct Columns {
     /// Packets that are not numbered yet.
-    pub(crate) packets: Vec<u8>,
-    formats: Box<[Format]>,
+    pub(crate) packets: Arc<[u8]>,
+    formats: Arc<[Format]>,
 }
+
+/// The columns of what each set of parameters of a bulk operation has done: the number that an
+/// INSERT has given to its row, and how many rows were changed.
+pub static UNIT_RESULTS: LazyLock<Columns> = LazyLock::new(|| {
+    Columns::new(["Id", "Affected_rows"].map(|name| Column {
+        name,
+        collation: 63,
+        length: 21,
+        typ: typ::LONGLONG,
+        flags: flag::NOT_NULL | flag::BINARY,
+        ..Column::default()
+    }))
+});
 
 /// How values of a column are written.
 #[derive(Clone, Copy, Debug)]
@@ -54,8 +68,11 @@ enum Show {
         width: usize,
         both: bool,
     },
-    /// A FLOAT or DOUBLE with so many decimals.
-    Fixed(usize),
+    /// A FLOAT or DOUBLE with so many decimals, and at least so many characters.
+    Fixed {
+        decimals: usize,
+        width: usize,
+    },
 }
 
 /// A number with this many decimals has as many as it needs.
@@ -85,7 +102,7 @@ impl Columns {
             formats.push(Format::of(&c));
         }
         Columns {
-            packets,
+            packets: packets.into(),
             formats: formats.into(),
         }
     }
@@ -101,7 +118,7 @@ impl Columns {
     /// Appends a row as queries get it: all values as text.
     pub(crate) fn put_text(&self, row: &[Value], out: &mut Vec<u8>) {
         debug_assert_eq!(row.len(), self.len());
-        for (v, f) in row.iter().zip(&self.formats) {
+        for (v, f) in row.iter().zip(self.formats.iter()) {
             match v.kind {
                 Kind::Null => out.push(0xfb),
                 Kind::String | Kind::Bytes | Kind::Json | Kind::Enum | Kind::Set => {
@@ -117,7 +134,7 @@ impl Columns {
         debug_assert_eq!(row.len(), self.len());
         let nulls = out.len() + 1;
         out.resize(nulls + (row.len() + 9) / 8, 0);
-        for (i, (v, f)) in row.iter().zip(&self.formats).enumerate() {
+        for (i, (v, f)) in row.iter().zip(self.formats.iter()).enumerate() {
             if v.is_null() {
                 out[nulls + (i + 2) / 8] |= 1 << ((i + 2) % 8);
                 continue;
@@ -146,9 +163,14 @@ impl Format {
     fn of(c: &Column) -> Format {
         let filled = c.flags & flag::ZEROFILL != 0;
         let show = match c.typ {
-            typ::FLOAT | typ::DOUBLE if (1..ANY_DECIMALS).contains(&c.decimals) => {
-                Show::Fixed(c.decimals.into())
-            }
+            typ::FLOAT | typ::DOUBLE if (1..ANY_DECIMALS).contains(&c.decimals) => Show::Fixed {
+                decimals: c.decimals.into(),
+                width: if filled {
+                    c.length.min(255) as usize
+                } else {
+                    0
+                },
+            },
             typ::BIT => Show::Bits(c.length.div_ceil(8).clamp(1, 8) as usize),
             // The function YEAR() gives 0, the column 0000.
             typ::YEAR if filled || !c.org_table.is_empty() => Show::Filled {
@@ -180,10 +202,12 @@ impl Format {
                     }
                 })
             }
-            Show::Fixed(n) if v.kind == Kind::Float && v.as_float().abs() < 1e15 => {
+            Show::Fixed { decimals, width }
+                if v.kind == Kind::Float && v.as_float().abs() < 1e15 =>
+            {
                 // Writing to a vector does not fail.
                 put_written(out, |out| {
-                    write!(out, "{:.n$}", v.as_float()).unwrap_or_default();
+                    write!(out, "{:0width$.decimals$}", v.as_float()).unwrap_or_default();
                 })
             }
             _ => put_written(out, |out| v.write_text(out)),

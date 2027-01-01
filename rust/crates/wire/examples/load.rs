@@ -2,7 +2,9 @@
 //!
 //! * `load ADDRESS PID text|prepared CONNECTIONS SECONDS`: each connection asks for one row after
 //!   the other
-//! * `load ADDRESS PID idle CONNECTIONS`: connections that have asked once and then wait
+//! * `load ADDRESS PID idle CONNECTIONS`: connections that have asked once and then wait. They
+//!   come from 127.0.0.2 and the following addresses, as one address has not enough ports. Both
+//!   processes need a high limit of open files.
 //!
 //! It works with `examples/server.rs` and with `reference/wire`.
 
@@ -17,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 
 /// Seconds of CPU that a process has used, by itself and in the system.
 fn cpu(pid: &str) -> [f64; 2] {
@@ -34,8 +36,7 @@ fn memory(pid: &str) -> u64 {
 }
 
 /// Connects, and returns a command for a row and how long its answer is.
-async fn begin(address: &str, prepared: bool) -> (TcpStream, Vec<u8>, usize) {
-    let stream = TcpStream::connect(address).await.unwrap();
+async fn begin(stream: TcpStream, prepared: bool) -> (TcpStream, Vec<u8>, usize) {
     stream.set_nodelay(true).unwrap();
     let mut c = Client::log_in(stream, USUAL).await;
     let (kind, data) = if prepared {
@@ -70,9 +71,25 @@ async fn main() {
     let connections: usize = args[3].parse().unwrap();
     let before = memory(pid);
     if what == "idle" {
+        let address = address.parse().unwrap();
+        let tasks: Vec<_> = (0..16)
+            .map(|n| {
+                tokio::spawn(async move {
+                    let mut all = vec![];
+                    for i in (n..connections).step_by(16) {
+                        let socket = TcpSocket::new_v4().unwrap();
+                        let source = [127, 0, 0, 2 + (i / 10_000) as u8];
+                        socket.bind((source, 0).into()).unwrap();
+                        let stream = socket.connect(address).await.unwrap();
+                        all.push(begin(stream, false).await.0);
+                    }
+                    all
+                })
+            })
+            .collect();
         let mut all = vec![];
-        for _ in 0..connections {
-            all.push(begin(address, false).await);
+        for t in tasks {
+            all.push(t.await.unwrap());
         }
         for wait in [0, 5] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -88,7 +105,8 @@ async fn main() {
     );
     let mut tasks = vec![];
     for _ in 0..connections {
-        let (mut stream, command, size) = begin(address, what == "prepared").await;
+        let stream = TcpStream::connect(address).await.unwrap();
+        let (mut stream, command, size) = begin(stream, what == "prepared").await;
         let (count, stop) = (count.clone(), stop.clone());
         tasks.push(tokio::spawn(async move {
             let mut answer = vec![0; size];

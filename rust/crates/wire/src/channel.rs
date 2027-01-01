@@ -29,7 +29,9 @@ const SMALL: usize = 512;
 pub struct Channel {
     pub link: Arc<Link>,
     pub capabilities: u32,
-    /// The longest packet that is accepted.
+    /// See `protocol::capability::extended`.
+    pub extended: u32,
+    /// Packets must be shorter.
     pub limit: usize,
     pub timeouts: Timeouts,
     /// The number of the next packet.
@@ -64,6 +66,7 @@ impl Channel {
         Channel {
             link,
             capabilities: 0,
+            extended: 0,
             limit,
             timeouts,
             seq: 0,
@@ -159,8 +162,9 @@ impl Channel {
                 Ok(Some(r)) => return Ok(Some(r)),
                 Ok(None) => {}
                 Err(fault) => {
-                    // The error answers the packet that is not taken.
-                    self.seq = self.seq.wrapping_add(1);
+                    if matches!(fault, Fault::TooLarge) {
+                        self.seq = self.seq.wrapping_add(1); // the error answers this packet
+                    }
                     return Err(SqlError::from(fault).into());
                 }
             }

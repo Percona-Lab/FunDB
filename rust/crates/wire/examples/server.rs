@@ -1,4 +1,5 @@
-//! The server of the tests, for real clients: `server [ADDRESS] [SOCKET]`.
+//! The server of the tests, for real clients: `server [ADDRESS] [SOCKET]`. With `FLAVOR=mariadb`
+//! in the environment it speaks as MariaDB does.
 
 #[path = "../tests/toy/mod.rs"]
 mod toy;
@@ -20,7 +21,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 async fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let address = args.next().unwrap_or("127.0.0.1:14400".into());
-    let world = toy::World::new(toy::config());
+    let config = match std::env::var("FLAVOR").as_deref() {
+        Ok("mariadb") => toy::mariadb(),
+        _ => toy::config(),
+    };
+    let world = toy::World::new(config);
     if let Some(path) = args.next() {
         let (socket, world) = (SocketFile::listen(path.as_ref(), 0o666)?, world.clone());
         tokio::spawn(async move {

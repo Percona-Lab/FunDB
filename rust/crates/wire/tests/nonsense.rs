@@ -53,11 +53,12 @@ fn memory() -> usize {
 #[tokio::test]
 async fn nonsense() {
     let rounds = std::env::var("ROUNDS").map_or(2000, |n| n.parse().unwrap());
-    let mut config = toy::config();
-    config.max_packet = 1 << 20;
-    config.max_kept = 1 << 20;
-    config.timeouts.read = Duration::from_millis(50);
-    let world = World::new(config);
+    let worlds = [toy::config(), toy::mariadb()].map(|mut config| {
+        config.max_packet = 1 << 20;
+        config.max_kept = 1 << 20;
+        config.timeouts.read = Duration::from_millis(50);
+        World::new(config)
+    });
     let mut random = Random(0x1234_5678_9abc_def1);
     let execute = [
         &[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 8, 0, 0xfd, 0],
@@ -69,11 +70,14 @@ async fn nonsense() {
     let dump = [
         1, 0, 7, 0, 0, 0, 1, 0, 0, 0, b'b', 4, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 2, 3,
     ];
-    let samples: [(u8, &[u8]); 16] = [
+    let bulk = b"\x01\0\0\0\x80\0\x03\0\xfe\0\0\x01\0\0\0\0\x02hi\x02\x03\x01\0\x01x";
+    let samples: [(u8, &[u8]); 18] = [
         (command::QUERY, b"select c"),
         (command::QUERY, b"\x01\x01\0\x01\x08\0\x01aaaaaaaattributes"),
         (command::STMT_PREPARE, b"echo ? ?"),
         (command::STMT_PREPARE, b"rows 100"),
+        (command::STMT_PREPARE, b"insert ? ?"),
+        (command::STMT_BULK_EXECUTE, bulk),
         (command::STMT_EXECUTE, &execute),
         (command::STMT_EXECUTE, &[2, 0, 0, 0, 1, 1, 0, 0, 0]),
         (command::STMT_FETCH, &[2, 0, 0, 0, 10, 0, 0, 0]),
@@ -100,9 +104,13 @@ async fn nonsense() {
         if round == rounds / 2 {
             before = memory();
         }
-        let capabilities = USUAL | many[random.below(many.len())];
+        let is_mariadb = random.below(3) == 0;
+        let mut capabilities = USUAL | many[random.below(many.len())];
+        if is_mariadb {
+            capabilities &= !cap::LONG_PASSWORD;
+        }
         let (link, stream) = Link::memory(None);
-        let served = tokio::spawn(world.clone().serve(link));
+        let served = tokio::spawn(worlds[is_mariadb as usize].clone().serve(link));
         let mut c = Client::new(stream);
         c.read().await;
         // Some do not even get in.
@@ -111,6 +119,7 @@ async fn nonsense() {
             login = raw::response(capabilities, "lean");
             login.truncate(32);
         }
+        login[28] = cap::extended::ALL as u8;
         if random.below(5) == 0 {
             random.spoil(&mut login);
         }

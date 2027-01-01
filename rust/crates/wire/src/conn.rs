@@ -8,9 +8,10 @@ use crate::error::{Error, SqlError};
 use crate::input::Input;
 use crate::link::Link;
 use crate::login::{self, Account, Login, Request};
-use crate::params::{self, ParamType, Params};
-use crate::protocol::{capability as cap, command};
-use crate::reply::{self, Events, Held, Reply};
+use crate::params::{self, ParamType, Params, Sets};
+use crate::protocol::capability::{self as cap, extended};
+use crate::protocol::command;
+use crate::reply::{self, Events, Held, Known, Reply};
 use crate::tls::TlsConfig;
 use fundb_store::{Arena, Value};
 use std::collections::BTreeMap;
@@ -24,13 +25,15 @@ pub struct Config {
     pub version: String,
     /// What the server can do, see `protocol::capability`. Without `tls`, SSL is left out.
     pub capabilities: u32,
+    /// What else a server like MariaDB can do, see `protocol::capability::extended`.
+    pub extended: u32,
     /// The number of the collation in the greeting, of which it has one byte.
     pub collation: u8,
     /// How accounts log in unless they say something else.
     pub plugin: Plugin,
     pub tls: Option<TlsConfig>,
     pub key: Arc<LoginKey>,
-    /// The longest command, `max_allowed_packet`.
+    /// `max_allowed_packet`: commands must be shorter.
     pub max_packet: usize,
     /// How many bytes of parameters and of rows for cursors a connection may keep between
     /// commands.
@@ -113,8 +116,24 @@ pub trait Handler: Send {
         reply: &mut Reply<'_>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
 
-    /// COM_INIT_DB.
-    fn use_database(&mut self, name: &[u8]) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Runs a statement with each of `sets`, as clients of MariaDB ask for with
+    /// COM_STMT_BULK_EXECUTE. The answer is one for all: an OK with the sums, or a result with
+    /// `UNIT_RESULTS` if `Sets::each`.
+    fn execute_many(
+        &mut self,
+        _statement: &mut Self::Statement,
+        _sets: &mut Sets<'_>,
+        _reply: &mut Reply<'_>,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        async { Err(not_prepared().into()) }
+    }
+
+    /// COM_INIT_DB. The answer can tell that the schema has changed.
+    fn use_database(
+        &mut self,
+        name: &[u8],
+        reply: &mut Reply<'_>,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 
     /// COM_RESET_CONNECTION: the session starts anew, with the same user and database.
     fn reset(&mut self) -> impl Future<Output = Result<(), Error>> + Send;
@@ -170,7 +189,28 @@ struct Statement<S> {
     /// Too many of them came. The next executions fail until the statement is reset.
     too_long: bool,
     cursor: Option<Held>,
+    /// See `Reply::known`.
+    known: Known,
 }
+
+fn not_prepared() -> SqlError {
+    SqlError::new(
+        1295,
+        "This command is not supported in the prepared statement protocol yet",
+    )
+}
+
+/// The prepared statements of a connection.
+struct Statements<S> {
+    all: BTreeMap<u32, Statement<S>>,
+    last_id: u32,
+    /// The one that clients of MariaDB mean with `LATEST`, if it is still there.
+    latest: Option<u32>,
+    is_mariadb: bool,
+}
+
+/// Instead of a number that the client does not know yet.
+const LATEST: u32 = u32::MAX;
 
 impl<S> Statement<S> {
     fn kept(&self) -> usize {
@@ -183,8 +223,7 @@ struct Conn<H: Handler> {
     channel: Channel,
     config: Arc<Config>,
     handler: H,
-    statements: BTreeMap<u32, Statement<H::Statement>>,
-    last_id: u32,
+    statements: Statements<H::Statement>,
     salt: Salt,
 }
 
@@ -204,10 +243,14 @@ pub async fn serve<H: Handler>(
 ) -> Result<(), Error> {
     let mut c = Conn {
         channel: Channel::new(link, config.max_packet, config.timeouts),
+        statements: Statements {
+            all: BTreeMap::new(),
+            last_id: 0,
+            latest: None,
+            is_mariadb: config.capabilities & cap::LONG_PASSWORD == 0,
+        },
         config,
         handler,
-        statements: BTreeMap::new(),
-        last_id: 0,
         salt: auth::salt(),
     };
     // What a login and commands need is in boxes of their own, so that it is not there while the
@@ -244,8 +287,6 @@ impl<H: Handler> Conn<H> {
         let c = &mut self.channel;
         if let Some(Some(why)) = c.link.ended() {
             let why = why.clone();
-            // Between commands, the client takes this for the answer to its next one.
-            c.seq = c.seq.max(1);
             c.put_error(&why);
             c.part().await;
             return Err(why.into());
@@ -328,7 +369,7 @@ impl<H: Handler> Conn<H> {
             }
             command::STMT_CLOSE => {
                 if let Some(id) = Reader(data).u32() {
-                    self.statements.remove(&id);
+                    self.statements.close(id);
                 }
                 return Ok(Next::More);
             }
@@ -376,35 +417,41 @@ impl<H: Handler> Conn<H> {
                     Err(e) => Err(e.into()),
                 }
             }
-            command::INIT_DB => match handler.use_database(data).await {
-                Ok(()) => {
-                    reply.status = handler.status();
-                    Ok(())
-                }
-                failed => failed,
-            },
+            command::INIT_DB => {
+                let result = handler.use_database(data, &mut reply).await;
+                reply.status = handler.status();
+                result
+            }
             command::FIELD_LIST => {
                 let mut r = Reader(data);
-                let table = r.text().unwrap_or(data);
-                let columns = handler.fields(table, r.0).await;
-                columns.map(|c| reply.fields(&c))
-            }
-            command::STMT_PREPARE => match handler.prepare(data).await {
-                Ok(p) => {
-                    self.last_id = next_id(self.last_id, statements);
-                    put_prepared(&mut reply, self.last_id, &p);
-                    let s = Statement::new(p.statement, p.params.len());
-                    statements.insert(self.last_id, s);
-                    return Ok(Next::More);
+                match r.text() {
+                    Some(table) => {
+                        let columns = handler.fields(table, r.0).await;
+                        columns.map(|c| reply.fields(&c))
+                    }
+                    None => Err(SqlError::malformed().into()),
                 }
-                Err(e) => Err(e),
-            },
+            }
+            command::STMT_PREPARE => {
+                statements.latest = None;
+                match handler.prepare(data).await {
+                    Ok(p) => {
+                        put_prepared(&mut reply, statements.next_id(), &p);
+                        statements.add(p);
+                        return Ok(Next::More);
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             command::STMT_EXECUTE => {
                 let most = self.config.max_kept;
                 execute(handler, statements, data, most, &mut reply).await
             }
+            command::STMT_BULK_EXECUTE if statements.is_mariadb => {
+                execute_many(handler, statements, data, &mut reply).await
+            }
             command::STMT_FETCH => fetch(statements, data, &mut reply).await,
-            command::STMT_RESET => match find(statements, &mut Reader(data), "reset") {
+            command::STMT_RESET => match statements.find(&mut Reader(data), "reset") {
                 Ok((_, s)) => {
                     (s.long, s.too_long, s.cursor) = (vec![], false, None);
                     Ok(())
@@ -412,29 +459,27 @@ impl<H: Handler> Conn<H> {
                 Err(e) => Err(e.into()),
             },
             command::SET_OPTION => {
+                let option = Reader(data).u16();
                 let capabilities = &mut reply.channel.capabilities;
-                match Reader(data).u16() {
+                match option {
                     Some(0) => *capabilities |= cap::MULTI_STATEMENTS,
                     Some(1) => *capabilities &= !cap::MULTI_STATEMENTS,
-                    _ => {
-                        reply
-                            .finish(Err(SqlError::unknown_command().into()))
-                            .await?;
-                        return Ok(Next::More);
-                    }
+                    _ => {}
                 }
-                reply.end_rows(&reply::Done::default());
-                Ok(())
+                match option {
+                    Some(0 | 1) => {
+                        reply.end_rows(&reply::Done::default());
+                        Ok(())
+                    }
+                    Some(_) => Err(SqlError::unknown_command().into()),
+                    None => Err(SqlError::malformed().into()),
+                }
             }
             command::RESET_CONNECTION => {
                 statements.clear();
-                match handler.reset().await {
-                    Ok(()) => {
-                        reply.status = handler.status();
-                        Ok(())
-                    }
-                    failed => failed,
-                }
+                let result = handler.reset().await;
+                reply.status = handler.status();
+                result
             }
             _ => handler.other(kind, data, &mut reply).await,
         };
@@ -444,13 +489,14 @@ impl<H: Handler> Conn<H> {
 
     async fn change_user(&mut self, data: &[u8]) -> Result<(), Error> {
         let c = &mut self.channel;
-        let request = Request::read_change(data, c.capabilities).ok_or_else(SqlError::malformed)?;
+        let request =
+            Request::read_change(data, c.capabilities).ok_or_else(SqlError::unknown_command)?;
         let (config, salt) = (&self.config, &mut self.salt);
-        login::authenticate(c, config, salt, &request, true, &mut self.handler).await?;
+        let proof = login::authenticate(c, config, salt, &request, true, &mut self.handler).await?;
         c.input.forget();
         c.tls.iter_mut().for_each(|t| t.input.forget());
         self.statements.clear();
-        login::put_ok(&mut self.channel, self.handler.status());
+        login::put_ok(&mut self.channel, self.handler.status(), &proof);
         Ok(())
     }
 
@@ -460,9 +506,8 @@ impl<H: Handler> Conn<H> {
         let (Some(id), Some(param)) = (r.u32(), r.u16()) else {
             return;
         };
-        let kept: usize = self.statements.values().map(Statement::kept).sum();
-        let room = self.config.max_kept.saturating_sub(kept);
-        let Some(s) = self.statements.get_mut(&id) else {
+        let room = self.config.max_kept.saturating_sub(self.statements.kept());
+        let Some(s) = self.statements.get(id) else {
             return;
         };
         if usize::from(param) >= s.params || s.too_long {
@@ -487,17 +532,73 @@ impl<S> Statement<S> {
             long: vec![],
             too_long: false,
             cursor: None,
+            known: None,
         }
     }
 }
 
-fn next_id<S>(last: u32, statements: &BTreeMap<u32, S>) -> u32 {
-    let mut id = last;
-    loop {
-        id = id.wrapping_add(1);
-        if id != 0 && !statements.contains_key(&id) {
-            return id;
+impl<S> Statements<S> {
+    fn next_id(&mut self) -> u32 {
+        loop {
+            self.last_id = self.last_id.wrapping_add(1);
+            if !matches!(self.last_id, 0 | LATEST) && !self.all.contains_key(&self.last_id) {
+                return self.last_id;
+            }
         }
+    }
+
+    /// Keeps a statement under the last number.
+    fn add(&mut self, p: Prepared<S>) {
+        let mut s = Statement::new(p.statement, p.params.len());
+        s.known = self.is_mariadb.then_some(p.columns.packets);
+        self.all.insert(self.last_id, s);
+        self.latest = self.is_mariadb.then_some(self.last_id);
+    }
+
+    fn clear(&mut self) {
+        self.all.clear();
+        self.latest = None;
+    }
+
+    /// The bytes that are kept for all of them.
+    fn kept(&self) -> usize {
+        self.all.values().map(Statement::kept).sum()
+    }
+
+    fn resolve(&self, id: u32) -> u32 {
+        match self.latest {
+            Some(latest) if id == LATEST => latest,
+            _ => id,
+        }
+    }
+
+    fn get(&mut self, id: u32) -> Option<&mut Statement<S>> {
+        let id = self.resolve(id);
+        self.all.get_mut(&id)
+    }
+
+    fn close(&mut self, id: u32) {
+        let id = self.resolve(id);
+        self.all.remove(&id);
+        if self.latest == Some(id) {
+            self.latest = None;
+        }
+    }
+
+    /// The statement whose number comes next.
+    fn find(&mut self, r: &mut Reader, what: &str) -> Result<(u32, &mut Statement<S>), SqlError> {
+        let id = r.u32().ok_or_else(SqlError::malformed)?;
+        let is_mariadb = self.is_mariadb;
+        let s = self.get(id).ok_or_else(|| {
+            let whom = if is_mariadb {
+                &format!("mysqld_stmt_{what}")
+            } else {
+                "mysql_stmt_precheck"
+            };
+            let text = format!("Unknown prepared statement handler ({id}) given to {whom}");
+            SqlError::new(1243, text)
+        })?;
+        Ok((id, s))
     }
 }
 
@@ -509,7 +610,9 @@ fn read_attributes<'a>(
 ) -> Result<params::Found<'a>, SqlError> {
     let n = r.number().ok_or_else(SqlError::malformed)?;
     let n = u16::try_from(n).map_err(|_| SqlError::malformed())?;
-    r.number().ok_or_else(SqlError::malformed)?; // how many sets of them there are: 1
+    if r.number() != Some(1) {
+        return Err(SqlError::malformed()); // there are more sets of them than one, or none
+    }
     params::read(r, (0, n.into()), true, types, &[], arena)
 }
 
@@ -534,35 +637,21 @@ fn put_prepared<S>(reply: &mut Reply, id: u32, p: &Prepared<S>) {
     }
 }
 
-/// The statement whose number comes next.
-fn find<'s, S>(
-    statements: &'s mut BTreeMap<u32, Statement<S>>,
-    r: &mut Reader,
-    what: &str,
-) -> Result<(u32, &'s mut Statement<S>), SqlError> {
-    let id = r.u32().ok_or_else(SqlError::malformed)?;
-    let s = statements.get_mut(&id).ok_or_else(|| {
-        let text = format!("Unknown prepared statement handler ({id}) given to mysqld_stmt_{what}");
-        SqlError::new(1243, text)
-    })?;
-    Ok((id, s))
-}
-
 /// Flags of COM_STMT_EXECUTE.
 const READ_ONLY_CURSOR: u8 = 1;
 const COUNT_AVAILABLE: u8 = 8;
 
 async fn execute<'a, H: Handler>(
     handler: &mut H,
-    statements: &'a mut BTreeMap<u32, Statement<H::Statement>>,
+    statements: &'a mut Statements<H::Statement>,
     data: &[u8],
     most: usize,
     reply: &mut Reply<'a>,
 ) -> Result<(), Error> {
     let r = &mut Reader(data);
-    find(statements, r, "execute")?.1.cursor = None;
-    let kept: usize = statements.values().map(Statement::kept).sum();
-    let s = find(statements, &mut Reader(data), "execute")?.1;
+    statements.find(r, "execute")?.1.cursor = None;
+    let kept = statements.kept();
+    let s = statements.find(&mut Reader(data), "execute")?.1;
     if s.too_long {
         return Err(Error::sql(
             1105,
@@ -572,22 +661,20 @@ async fn execute<'a, H: Handler>(
     // What came in pieces is for this execution, however it ends.
     let long = std::mem::take(&mut s.long);
     let flags = r.u8().ok_or_else(SqlError::malformed)?;
-    r.u32().ok_or_else(SqlError::malformed)?; // how often: 1
-    if flags & !(READ_ONLY_CURSOR | COUNT_AVAILABLE) != 0 {
-        return Err(Error::sql(1105, format!("unsupported flags 0x{flags:x}")));
-    }
+    r.u32().ok_or_else(SqlError::malformed)?; // how often, which nobody looks at
     let named = reply.channel.has(cap::QUERY_ATTRIBUTES);
     let mut total = s.params;
     if named && (total > 0 || flags & COUNT_AVAILABLE != 0) {
         let n = r.number().and_then(|n| u16::try_from(n).ok());
         total = n.ok_or_else(SqlError::malformed)?.into();
         if total < s.params {
-            return Err(SqlError::malformed().into());
+            return Err(SqlError::arguments("COM_STMT_EXECUTE").into());
         }
     }
     let arena = Arena::new(data.len());
     let found = params::read(r, (s.params, total), named, &mut s.types, &long, &arena)?;
     reply.binary = true;
+    reply.known = Some(&mut s.known);
     if flags & READ_ONLY_CURSOR != 0 {
         reply.cursor = Some((&mut s.cursor, most.saturating_sub(kept)));
     }
@@ -599,13 +686,57 @@ async fn execute<'a, H: Handler>(
     handler.execute(&mut s.inner, params, reply).await
 }
 
+/// Flags of COM_STMT_BULK_EXECUTE.
+const UNIT_RESULTS: u16 = 64;
+const TYPES_FOLLOW: u16 = 128;
+
+async fn execute_many<'a, H: Handler>(
+    handler: &mut H,
+    statements: &'a mut Statements<H::Statement>,
+    data: &[u8],
+    reply: &mut Reply<'a>,
+) -> Result<(), Error> {
+    let can = |what| reply.channel.extended & what != 0;
+    let mut r = Reader(data);
+    r.u32().ok_or_else(SqlError::malformed)?;
+    let flags = r.u16().ok_or_else(SqlError::malformed)?;
+    if !can(extended::BULK_OPERATIONS)
+        || flags & !(UNIT_RESULTS | TYPES_FOLLOW) != 0
+        || flags & UNIT_RESULTS != 0 && !can(extended::BULK_UNIT_RESULTS)
+    {
+        return Err(not_prepared().into());
+    }
+    let s = statements.find(&mut Reader(data), "execute")?.1;
+    if s.params == 0 {
+        return Err(not_prepared().into());
+    }
+    s.cursor = None;
+    let long = !std::mem::take(&mut s.long).is_empty() || s.too_long;
+    if flags & TYPES_FOLLOW != 0 {
+        let types = r.take(2 * s.params).ok_or_else(SqlError::malformed)?;
+        s.types = types.as_chunks().0.iter().map(ParamType::read).collect();
+    }
+    if long || r.0.is_empty() || s.types.len() != s.params {
+        return Err(params::bad_sets().into());
+    }
+    reply.binary = true;
+    let each = flags & UNIT_RESULTS != 0;
+    if each {
+        s.known = None; // those results are always described
+    } else {
+        reply.known = Some(&mut s.known);
+    }
+    let mut sets = Sets::new(r.0, &s.types, each);
+    handler.execute_many(&mut s.inner, &mut sets, reply).await
+}
+
 async fn fetch<S>(
-    statements: &mut BTreeMap<u32, Statement<S>>,
+    statements: &mut Statements<S>,
     data: &[u8],
     reply: &mut Reply<'_>,
 ) -> Result<(), Error> {
     let r = &mut Reader(data);
-    let (id, s) = find(statements, r, "fetch")?;
+    let (id, s) = statements.find(r, "fetch")?;
     let count = r.u32().ok_or_else(SqlError::malformed)?;
     let Some(held) = &mut s.cursor else {
         return Err(Error::sql(

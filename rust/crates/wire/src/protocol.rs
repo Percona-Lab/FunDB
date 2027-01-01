@@ -40,8 +40,19 @@ pub mod capability {
     /// What MySQL 8.0 to 9.7 announce.
     pub const MYSQL: u32 = 0xdfff_ffff;
     /// What MariaDB announces. Without the first bit, clients look for more flags in a reserved
-    /// field, where this server has none.
+    /// field.
     pub const MARIADB: u32 = 0x81ff_fffe;
+
+    /// What MariaDB and its clients can do in addition, in that reserved field.
+    pub mod extended {
+        /// COM_STMT_BULK_EXECUTE.
+        pub const BULK_OPERATIONS: u32 = 1 << 2;
+        /// Columns that the client knows from before are not described again.
+        pub const CACHE_METADATA: u32 = 1 << 4;
+        /// A bulk operation can tell what each set of parameters has done.
+        pub const BULK_UNIT_RESULTS: u32 = 1 << 5;
+        pub const ALL: u32 = BULK_OPERATIONS | CACHE_METADATA | BULK_UNIT_RESULTS;
+    }
 }
 
 /// The state of a session in OK and EOF packets.
@@ -81,6 +92,7 @@ pub mod command {
     pub const STMT_FETCH: u8 = 0x1c;
     pub const BINLOG_DUMP_GTID: u8 = 0x1e;
     pub const RESET_CONNECTION: u8 = 0x1f;
+    pub const STMT_BULK_EXECUTE: u8 = 0xfa;
 }
 
 /// Types of columns and parameters.

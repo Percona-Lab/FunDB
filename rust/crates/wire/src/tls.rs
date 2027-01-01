@@ -1,5 +1,6 @@
 //! Encryption. rustls decrypts in our buffers, so that it keeps none of its own.
 
+use crate::auth::fingerprint;
 use crate::input::Input;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::pem::PemObject;
@@ -11,7 +12,11 @@ use std::sync::Arc;
 
 /// The certificate of a server and its key.
 #[derive(Clone)]
-pub struct TlsConfig(Arc<rustls::ServerConfig>);
+pub struct TlsConfig {
+    config: Arc<rustls::ServerConfig>,
+    /// SHA-256 of the certificate.
+    pub(crate) fingerprint: [u8; 32],
+}
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -34,12 +39,16 @@ impl TlsConfig {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> Result<TlsConfig, Failure> {
+        let fingerprint = chain.first().map(|c| fingerprint(c)).unwrap_or_default();
         let config =
             rustls::ServerConfig::builder_with_provider(aws_lc_rs::default_provider().into())
                 .with_safe_default_protocol_versions()?
                 .with_no_client_auth()
                 .with_single_cert(chain, key)?;
-        Ok(TlsConfig(config.into()))
+        Ok(TlsConfig {
+            config: config.into(),
+            fingerprint,
+        })
     }
 }
 
@@ -63,7 +72,7 @@ fn broken(e: impl Into<Failure>) -> io::Error {
 impl Tls {
     pub fn new(config: &TlsConfig) -> io::Result<Tls> {
         Ok(Tls {
-            connection: UnbufferedServerConnection::new(config.0.clone()).map_err(broken)?,
+            connection: UnbufferedServerConnection::new(config.config.clone()).map_err(broken)?,
             input: Input::default(),
             own: vec![],
         })

@@ -2,7 +2,7 @@
 
 use crate::auth::{self, Digest, LoginKey, Plugin, Salt};
 use crate::channel::Channel;
-use crate::codec::Reader;
+use crate::codec::{Reader, put_bytes};
 use crate::compress::{Compression, Method};
 use crate::conn::{Config, Handler};
 use crate::error::{Error, SqlError};
@@ -159,10 +159,14 @@ pub async fn greet<H: Handler>(
     handler: &mut H,
 ) -> Result<(), Error> {
     let limit = std::mem::replace(&mut c.limit, FIRST_LIMIT);
+    c.capabilities = cap::PROTOCOL_41; // until the client tells otherwise, for errors
     let mut offer = config.capabilities & !(1 << 29); // the one that nobody knows
     if config.tls.is_none() {
         offer &= !cap::SSL;
     }
+    // MariaDB tells more, where MySQL has zeros.
+    let is_mariadb = offer & cap::LONG_PASSWORD == 0;
+    let extended = if is_mariadb { config.extended } else { 0 };
     let status = handler.status();
     c.put(|out| {
         let [low1, low2, high1, high2] = offer.to_le_bytes();
@@ -174,7 +178,8 @@ pub async fn greet<H: Handler>(
         out.extend_from_slice(&[0, low1, low2, config.collation]);
         out.extend_from_slice(&status.to_le_bytes());
         out.extend_from_slice(&[high1, high2, 21]);
-        out.extend_from_slice(&[0; 10]);
+        out.extend_from_slice(&[0; 6]);
+        out.extend_from_slice(&extended.to_le_bytes());
         out.extend_from_slice(&salt[8..]);
         out.push(0);
         out.extend_from_slice(config.plugin.name().as_bytes());
@@ -185,7 +190,8 @@ pub async fn greet<H: Handler>(
         let mut r = Reader(c.input.slice(place.clone()));
         let asked = r.u32().ok_or_else(SqlError::handshake)?;
         if asked & cap::PROTOCOL_41 == 0 || asked & cap::SECURE_CONNECTION == 0 {
-            return Err(SqlError::handshake().into());
+            c.capabilities = 0;
+            return Err(SqlError::old_client().into());
         }
         // 32 bytes with the flag for it ask for TLS. Whatever has come after them was not
         // encrypted, or else is the beginning of the encryption.
@@ -205,18 +211,22 @@ pub async fn greet<H: Handler>(
         break (place, asked & offer);
     };
     let mut rest = Reader(c.input.slice(place));
-    let collation = rest.take(32).ok_or_else(SqlError::handshake)?[8];
+    let fixed: [u8; 32] = rest.array().ok_or_else(SqlError::handshake)?;
+    let [.., e1, e2, e3, e4] = fixed;
+    if capabilities & cap::LONG_PASSWORD == 0 {
+        c.extended = u32::from_le_bytes([e1, e2, e3, e4]) & extended;
+    }
     let mut request = Request::read(&mut rest, capabilities).ok_or_else(SqlError::handshake)?;
-    request.collation = collation.into();
+    request.collation = fixed[8].into();
     let zstd_level = rest.u8();
     c.capabilities = capabilities;
     c.limit = FIRST_LIMIT;
-    authenticate(c, config, salt, &request, false, handler).await?;
+    let proof = authenticate(c, config, salt, &request, false, handler).await?;
     c.limit = limit;
     c.input.forget();
     c.tls.iter_mut().for_each(|t| t.input.forget());
     let status = handler.status();
-    put_ok(c, status);
+    put_ok(c, status, &proof);
     c.flush().await?;
     c.seq = 0;
     // zlib has precedence, as in MySQL.
@@ -236,11 +246,14 @@ pub async fn greet<H: Handler>(
     Ok(())
 }
 
-pub fn put_ok(c: &mut Channel, status: u16) {
+pub fn put_ok(c: &mut Channel, status: u16, info: &str) {
     c.put(|out| {
         out.extend_from_slice(&[0, 0, 0]);
         out.extend_from_slice(&status.to_le_bytes());
         out.extend_from_slice(&[0, 0]);
+        if !info.is_empty() {
+            put_bytes(out, info.as_bytes());
+        }
     });
 }
 
@@ -250,7 +263,7 @@ const ASK_FOR_KEY: [u8; 1] = [2];
 const FAST_DONE: u8 = 3;
 const SEND_PASSWORD: u8 = 4;
 
-/// Lets a client prove who it is, and signs it in.
+/// Lets a client prove who it is, and signs it in. Returns what the OK says.
 pub async fn authenticate<H: Handler>(
     c: &mut Channel,
     config: &Config,
@@ -258,7 +271,7 @@ pub async fn authenticate<H: Handler>(
     request: &Request,
     again: bool,
     handler: &mut H,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
     let account = handler.account(&request.login(c, again)).await?;
     let mut answer = request.answer.clone();
     // Clients do not agree on which salt counts after an earlier change, so that they get a new
@@ -266,10 +279,7 @@ pub async fn authenticate<H: Handler>(
     let differs = request.plugin != account.plugin.name().as_bytes();
     if differs || again && c.has(cap::PLUGIN_AUTH) {
         if !c.has(cap::PLUGIN_AUTH) {
-            return Err(Error::sql(
-                1251,
-                "Client does not support authentication protocol requested by server; consider upgrading MySQL client",
-            ));
+            return Err(SqlError::old_client().into());
         }
         *salt = auth::salt();
         c.put(|out| {
@@ -282,12 +292,21 @@ pub async fn authenticate<H: Handler>(
         answer = receive(c).await?;
     }
     let using = !matches!(answer[..], [] | [0]);
-    let mut digest = None;
+    let (mut digest, mut proof) = (None, String::new());
     let valid = match account.plugin {
         _ if !using => account.stored.is_empty(),
-        Plugin::Native => [&account.stored, &account.older]
-            .into_iter()
-            .any(|stored| auth::answers_native(stored, salt, &answer)),
+        Plugin::Native => {
+            let valid = [&account.stored, &account.older]
+                .into_iter()
+                .find(|stored| auth::answers_native(stored, salt, &answer));
+            // Clients of MariaDB check the certificate with this.
+            if let (Some(stored), Some(tls), 0) =
+                (valid, &config.tls, config.capabilities & cap::LONG_PASSWORD)
+            {
+                proof = auth::vouch(stored, salt, &tls.fingerprint).unwrap_or_default();
+            }
+            valid.is_some()
+        }
         Plugin::CachingSha2 => match &account.digest {
             Some(known) if auth::answers_digest(known, salt, &answer) => {
                 c.put(|out| out.extend_from_slice(&[MORE, FAST_DONE]));
@@ -310,7 +329,8 @@ pub async fn authenticate<H: Handler>(
     if !valid || !account.exists {
         return Err(handler.denied(&login, using).into());
     }
-    handler.sign_in(&login, digest).await
+    handler.sign_in(&login, digest).await?;
+    Ok(proof)
 }
 
 /// Waits for an answer.

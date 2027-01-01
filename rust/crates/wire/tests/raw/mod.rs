@@ -50,9 +50,16 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
     }
 
     pub async fn log_in(stream: S, capabilities: u32) -> Client<S> {
+        Client::log_in_with(stream, capabilities, 0).await
+    }
+
+    /// The same with the additional capabilities of MariaDB.
+    pub async fn log_in_with(stream: S, capabilities: u32, extended: u32) -> Client<S> {
         let mut c = Client::new(stream);
         assert_eq!(c.read().await.1[0], 10);
-        c.write(&packet(1, &response(capabilities, "lean"))).await;
+        let mut login = response(capabilities, "lean");
+        login[28..32].copy_from_slice(&extended.to_le_bytes());
+        c.write(&packet(1, &login)).await;
         let (mut seq, mut answer) = c.read().await;
         if answer[0] == 0xfe {
             c.write(&packet(seq + 1, b"")).await; // there is no password for another plugin either

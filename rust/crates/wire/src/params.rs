@@ -14,6 +14,16 @@ pub struct ParamType {
     pub unsigned: bool,
 }
 
+impl ParamType {
+    /// Of the two bytes that a client sends.
+    pub(crate) fn read(&[typ, flags]: &[u8; 2]) -> ParamType {
+        ParamType {
+            typ,
+            unsigned: flags & 0x80 != 0,
+        }
+    }
+}
+
 /// The parameters of one execution. Texts belong to the packet.
 ///
 /// Integers, FLOAT, DOUBLE, DECIMAL, dates and times have the kind that their name says. All else
@@ -23,6 +33,88 @@ pub struct Params<'a> {
     pub types: &'a [ParamType],
     /// Names of attributes of the query, and their values.
     pub attributes: &'a [(&'a [u8], Value<'a>)],
+}
+
+/// What a client has given for a parameter of a bulk operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Given {
+    /// A value, which may be NULL.
+    Value,
+    /// The word DEFAULT. The value is NULL.
+    Default,
+    /// Nothing: an UPDATE leaves the column as it is, an INSERT takes the default. The value is
+    /// NULL.
+    Ignored,
+}
+
+/// One set of parameters of a bulk operation.
+pub struct Set<'s> {
+    pub values: Vec<Value<'s>>,
+    pub given: &'s [Given],
+}
+
+/// The sets of parameters with which a client of MariaDB runs a statement at once.
+pub struct Sets<'a> {
+    rest: &'a [u8],
+    types: &'a [ParamType],
+    /// For what does not stand in the packet as it is needed, of one set at a time.
+    arena: Arena,
+    given: Vec<Given>,
+    each: bool,
+}
+
+/// What is wrong with a bulk operation that is not as it should be.
+pub fn bad_sets() -> SqlError {
+    SqlError::arguments("mysqld_stmt_bulk_execute")
+}
+
+impl<'a> Sets<'a> {
+    pub(crate) fn new(data: &'a [u8], types: &'a [ParamType], each: bool) -> Sets<'a> {
+        Sets {
+            rest: data,
+            types,
+            arena: Arena::new(data.len()),
+            given: vec![],
+            each,
+        }
+    }
+
+    /// How the client has sent the parameters, the same for all sets.
+    pub fn types(&self) -> &'a [ParamType] {
+        self.types
+    }
+
+    /// Whether the client wants a row of `UNIT_RESULTS` for each set.
+    pub fn each(&self) -> bool {
+        self.each
+    }
+
+    /// The next set, None at the end. An error says that the packet is wrong.
+    pub fn next_set(&mut self) -> Result<Option<Set<'_>>, SqlError> {
+        if self.rest.is_empty() {
+            return Ok(None);
+        }
+        self.arena.reset();
+        let mut r = Reader(self.rest);
+        self.given.clear();
+        let mut values = Vec::with_capacity(self.types.len());
+        for &t in self.types {
+            let (given, value) = match r.u8() {
+                Some(0) => (Given::Value, value(&mut r, t, &self.arena)?),
+                Some(1) => (Given::Value, Value::NULL),
+                Some(2) => (Given::Default, Value::NULL),
+                Some(3) => (Given::Ignored, Value::NULL),
+                _ => return Err(bad_sets()),
+            };
+            values.push(value);
+            self.given.push(given);
+        }
+        self.rest = &self.rest[self.rest.len() - r.0.len()..];
+        Ok(Some(Set {
+            values,
+            given: &self.given,
+        }))
+    }
 }
 
 /// Everything that `read` finds.
@@ -53,11 +145,7 @@ pub fn read<'a>(
     if r.u8().ok_or_else(bad)? == 1 {
         types.clear();
         for i in 0..total {
-            let [typ, flags] = r.array().ok_or_else(bad)?;
-            types.push(ParamType {
-                typ,
-                unsigned: flags & 0x80 != 0,
-            });
+            types.push(ParamType::read(&r.array().ok_or_else(bad)?));
             let name = if named {
                 r.bytes().ok_or_else(bad)?
             } else {
@@ -82,7 +170,7 @@ pub fn read<'a>(
         } else if nulls[i / 8] & 1 << (i % 8) != 0 {
             Value::NULL
         } else {
-            value(r, *typ.ok_or_else(unknown)?, arena)?
+            value(r, *typ.ok_or_else(bad)?, arena)?
         };
         if i < own {
             found.values.push(value);
@@ -95,9 +183,11 @@ pub fn read<'a>(
     Ok(found)
 }
 
-/// A value without a type, or with one that there is not.
-fn unknown() -> SqlError {
-    SqlError::new(1210, "Incorrect arguments to mysqld_stmt_execute")
+fn out_of_range(what: &str) -> SqlError {
+    SqlError::new(
+        1690,
+        format!("{what} value is out of range in 'set_parameter_value'"),
+    )
 }
 
 /// Whether COM_STMT_SEND_LONG_DATA is for such parameters.
@@ -128,14 +218,14 @@ fn value<'a>(r: &mut Reader<'a>, t: ParamType, arena: &'a Arena) -> Result<Value
             let only_date = matches!(t.typ, typ::DATE | typ::NEWDATE);
             return date(fields, only_date);
         }
-        typ::TIME => r.short_bytes().and_then(clock),
+        typ::TIME => return clock(r.short_bytes().ok_or_else(SqlError::malformed)?),
         typ::DECIMAL | typ::NEWDECIMAL => {
             return number(r.bytes().ok_or_else(SqlError::malformed)?, arena);
         }
         typ::VARCHAR | typ::BIT | typ::VECTOR | typ::JSON | typ::ENUM.. => {
             r.bytes().map(Value::string)
         }
-        _ => return Err(unknown()),
+        _ => return Err(SqlError::arguments("mysqld_stmt_execute")),
     };
     read.ok_or_else(SqlError::malformed)
 }
@@ -164,10 +254,7 @@ fn date(b: &[u8], only_date: bool) -> Result<Value<'static>, SqlError> {
         || second > 59
         || us > 999_999
     {
-        return Err(SqlError::new(
-            1292,
-            "Incorrect DATETIME value of a parameter",
-        ));
+        return Err(out_of_range(if only_date { "DATE" } else { "DATETIME" }));
     }
     let n = [(4, month), (5, day), (5, hour), (6, minute), (6, second)]
         .iter()
@@ -180,20 +267,21 @@ fn date(b: &[u8], only_date: bool) -> Result<Value<'static>, SqlError> {
 }
 
 /// A time, which may have days.
-fn clock(b: &[u8]) -> Option<Value<'static>> {
+fn clock(b: &[u8]) -> Result<Value<'static>, SqlError> {
     if !matches!(b.len(), 0 | 8 | 12) {
-        return None;
+        return Err(SqlError::malformed());
     }
     let mut all = [0; 12];
     all[..b.len()].copy_from_slice(b);
     let [negative, d1, d2, d3, d4, hour, minute, second, us @ ..] = all;
-    let days = u32::from_le_bytes([d1, d2, d3, d4]) as i64;
-    let s = ((days * 24 + hour as i64) * 60 + minute as i64) * 60 + second as i64;
-    let us = s
-        .saturating_mul(1_000_000)
-        .saturating_add(u32::from_le_bytes(us).into());
-    Some(datetime::time_value(
-        if negative == 1 { -us } else { us },
+    let (days, us) = (u32::from_le_bytes([d1, d2, d3, d4]), u32::from_le_bytes(us));
+    let s = ((days as i64 * 24 + hour as i64) * 60 + minute as i64) * 60 + second as i64;
+    let all = s.saturating_mul(1_000_000).saturating_add(us.into());
+    if minute > 59 || second > 59 || us > 999_999 || all > datetime::MAX_TIME {
+        return Err(out_of_range("TIME"));
+    }
+    Ok(datetime::time_value(
+        if negative != 0 { -all } else { all },
         6,
     ))
 }
@@ -315,13 +403,17 @@ mod tests {
             "2026-02-30 01:02:03.000000"
         );
         assert_eq!(d(&[0xea, 7, 2, 30, 1, 2, 3], true), Err(1835));
-        assert_eq!(d(&[0xea, 7, 13, 1], true), Err(1292));
-        assert_eq!(d(&[0xff; 11], false), Err(1292));
-        let c = |b: &[u8]| clock(b).map(text);
+        assert_eq!(d(&[0xea, 7, 13, 1], true), Err(1690));
+        assert_eq!(d(&[0xff; 11], false), Err(1690));
+        let c = |b: &[u8]| clock(b).map(text).map_err(|e| e.code);
         assert_eq!(c(&[]).unwrap(), "00:00:00.000000");
         assert_eq!(c(&[1, 1, 0, 0, 0, 2, 3, 4]).unwrap(), "-26:03:04.000000");
-        assert_eq!(c(&[0xff; 12]).unwrap(), "838:59:59.000000");
-        assert_eq!(c(&[0; 9]), None);
+        let most = [9, 34, 0, 0, 0, 22, 59, 59];
+        assert_eq!(c(&most).unwrap(), "-838:59:59.000000");
+        assert_eq!(c(&[&most[..], &[1, 0, 0, 0]].concat()), Err(1690));
+        assert_eq!(c(&[0, 0, 0, 0, 0, 0, 60, 0]), Err(1690));
+        assert_eq!(c(&[0xff; 12]), Err(1690));
+        assert_eq!(c(&[0; 9]), Err(1835));
     }
 
     /// Any bytes give a value or an error.
