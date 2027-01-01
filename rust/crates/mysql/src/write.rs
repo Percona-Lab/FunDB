@@ -9,7 +9,7 @@ use crate::front::{Cx, Front, first};
 use crate::functions::{at_start, to_session};
 use crate::path::{Path, paths};
 use crate::plan::{Aim, Needs, Planner, appended, one_row};
-use crate::query::{Block, Hinted, Source, SourceColumn, Subquery};
+use crate::query::{Block, Hinted, Source, SourceColumn};
 use crate::rules::{COMPUTED, Given, Row, Rules, computed, is_computed};
 use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
 use crate::stage::Stage;
