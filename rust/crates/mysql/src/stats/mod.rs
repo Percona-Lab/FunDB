@@ -420,6 +420,12 @@ impl Stats {
         lock(&self.sessions).len()
     }
 
+    /// How many statements run now.
+    pub fn running(&self) -> usize {
+        let all = lock(&self.sessions);
+        all.values().filter(|s| lock(&s.doing).busy).count()
+    }
+
     /// The most sessions at the same time.
     pub fn most_connections(&self) -> usize {
         self.most_sessions.load(Relaxed)

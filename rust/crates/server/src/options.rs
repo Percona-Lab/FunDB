@@ -1,6 +1,7 @@
 //! The command line, which is that of the server in Go.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// Names, whether they take a value, and what they are for. Nothing for those that this version
 /// does not know yet: they are an error unless they ask for nothing.
@@ -60,7 +61,12 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("load-directory", true, ""),
     ("require-secure-transport", false, ""),
     ("debug-listen", true, ""),
-    ("metrics-listen", true, ""),
+    (
+        "metrics-listen",
+        true,
+        "address for http://.../metrics and /metrics/foundationdb in the format of Prometheus; it \
+         has no password (default off)",
+    ),
     ("mcp-listen", true, ""),
     ("mcp-allow-writes", false, ""),
     ("reset-password", false, ""),
@@ -72,7 +78,12 @@ const OPTIONS: [(&str, bool, &str); 34] = [
     ("peer-listen", true, ""),
     ("peer-address", true, ""),
     ("tenants", true, ""),
-    ("slow-log", true, ""),
+    (
+        "slow-log",
+        true,
+        "log statements that take longer than this, such as 500ms; the same as SET GLOBAL \
+         slow_query_log = ON and long_query_time (default off)",
+    ),
     ("transaction-memory", true, ""),
     ("help", false, "show this text"),
     ("h", false, ""),
@@ -150,6 +161,30 @@ impl Options {
             .map(Some)
             .map_err(|_| format!("-{name}: {v} is no number"))
     }
+
+    /// A time such as 1m30s or 500ms.
+    pub fn time(&self, name: &str) -> Result<Option<Duration>, String> {
+        let read = |v: &str| {
+            let (mut sum, mut rest) = (0.0, v);
+            while !rest.is_empty() && rest != "0" {
+                let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+                let n: f64 = rest[..end].parse().ok()?;
+                rest = &rest[end..];
+                let units = [("ms", 1e-3), ("us", 1e-6), ("ns", 1e-9)];
+                let more = [("h", 3600.0), ("m", 60.0), ("s", 1.0)];
+                let all = units.into_iter().chain(more);
+                let (unit, seconds) = all.into_iter().find(|u| rest.starts_with(u.0))?;
+                rest = &rest[unit.len()..];
+                sum += n * seconds;
+            }
+            Duration::try_from_secs_f64(sum).ok()
+        };
+        let Some(v) = self.get(name) else {
+            return Ok(None);
+        };
+        let none = || format!("-{name}: {v} is no time such as 500ms");
+        read(v).map(Some).ok_or_else(none)
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +201,9 @@ mod tests {
         assert_eq!(o.get("listen"), Some(":1"));
         assert_eq!(o.get("keyspace"), Some("a=b"));
         assert!(o.is_on("version") && !o.is_on("events"));
+        let o = read("-slow-log 1m1.5s").unwrap();
+        assert_eq!(o.time("slow-log"), Ok(Some(Duration::from_millis(61500))));
+        assert!(read("-slow-log 5x").unwrap().time("slow-log").is_err());
         for bad in ["x", "-nothing", "-listen", "-tenants all"] {
             assert!(read(bad).is_err(), "{bad}");
         }
