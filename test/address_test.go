@@ -106,7 +106,6 @@ func TestAddressFiles(t *testing.T) {
 // TestAddressOrder compares the order of an index with the one that sorting makes, for
 // all kinds of UUIDs.
 func TestAddressOrder(t *testing.T) {
-	inside(t)
 	c := open(t, true)
 	exec(t, c, "CREATE TABLE t (u UUID PRIMARY KEY, n INT)")
 	exec(t, c, "INSERT IGNORE INTO t SELECT CONCAT(LEFT(MD5(n), 12), HEX(n % 16), MID(MD5(n), 14, 3), HEX(n DIV 16 % 16), MID(MD5(n), 18, 15)), n FROM (WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n + 1 FROM r WHERE n < 1000) SELECT n FROM r) x")

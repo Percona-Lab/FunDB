@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,38 +15,18 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-
-	"github.com/Percona-Lab/FunDB/internal/server"
-	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
-// branchDB returns the store of a branch or tenant.
-func branchDB(t *testing.T, system *store.DB, name string) *store.DB {
-	t.Helper()
-	list, err := system.Tenants()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, x := range list {
-		if x.Name == name {
-			return system.Tenant(x)
-		}
-	}
-	t.Fatalf("no tenant %s", name)
-	return nil
-}
+// branchDB returns the data of a branch or tenant.
+func branchDB(t *testing.T, system *instance, name string) *instance { return system.of(name) }
 
-func checkAll(t *testing.T, db *store.DB, schema string) {
+func checkAll(t *testing.T, d *instance, schema string) {
 	t.Helper()
-	if _, err := db.Current(); err != nil {
-		t.Fatal(err)
-	}
-	check(t, db, schema)
+	check(t, d, schema)
 }
 
 func TestBranches(t *testing.T) {
-	inside(t)
-	ops, system, addresses := operators(t)
+	ops, system, servers := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
 	exec(t, op, "CREATE TABLE d.t (id INT AUTO_INCREMENT PRIMARY KEY, v VARCHAR(100), n INT, KEY (n))")
@@ -98,10 +77,9 @@ func TestBranches(t *testing.T) {
 		t.Error("a password from after the snapshot is good for a branch")
 	}
 
-	w := httptest.NewRecorder()
-	(&server.Metrics{Server: operating.Load()}).ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	w := page(t, servers[1].metrics+"/metrics")
 	for _, line := range []string{`fundb_snapshot_max_history_bytes{tenant="",snapshot="nightly"} 1`, `fundb_snapshot_lost{tenant="",snapshot="nightly"} 0`, `fundb_snapshot_history_bytes{tenant="",snapshot="nightly"} `, `fundb_tenant_max_request_units{tenant="dev"} 1000`} {
-		if !strings.Contains(w.Body.String(), line) {
+		if !strings.Contains(w, line) {
 			t.Errorf("metrics have no %s", line)
 		}
 	}
@@ -163,7 +141,7 @@ func TestBranches(t *testing.T) {
 
 	// A branch of the present, for a user at the common port, after some statements.
 	exec(t, op, "CREATE BRANCH qa USER 'quinn' IDENTIFIED BY 'two' EXPIRE NEVER RUN 'UPDATE d.t SET v = ''masked''; DELETE FROM d.t WHERE id = 4;'")
-	qa, err := sql.Open("mysql", fmt.Sprintf("quinn:two@tcp(%s)/d", addresses[0]))
+	qa, err := sql.Open("mysql", fmt.Sprintf("quinn:two@tcp(%s)/d", servers[0].addr))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,24 +177,19 @@ func TestBranches(t *testing.T) {
 	exec(t, op, "DROP SNAPSHOT nightly")
 	want(t, op, []string{}, "SHOW SNAPSHOTS")
 	want(t, op, []string{}, "SHOW BRANCHES")
-	if n, err := system.HistoryKeys(); err != nil || n != 0 {
-		t.Errorf("%d keys of history are left, %v", n, err)
-	}
-	if n, err := system.Orphans(); err != nil || n != 0 {
-		t.Errorf("%d keys are left of dropped tables, %v", n, err)
-	}
+	system.none(t, "history", "orphans")
 }
 
 // twin is an instance and a plain copy of it that gets the same statements.
 type twin struct {
 	name       string
 	real, copy *sql.DB
-	of         *store.DB
+	of         *instance
 	promoting  bool // or done
 	tenant     bool // independent by now
 }
 
-func newTwin(t *testing.T, name string, real *sql.DB, of *store.DB) *twin {
+func newTwin(t *testing.T, name string, real *sql.DB, of *instance) *twin {
 	t.Helper()
 	schema := scratch("twin_" + name)
 	admin, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/", addr))
@@ -435,17 +408,16 @@ func change(r *rand.Rand) string {
 // TestBranchesLikeCopies compares branches with full copies while both they and the
 // instance change.
 func TestBranchesLikeCopies(t *testing.T) {
-	inside(t)
 	for part := range 3 {
 		t.Run(fmt.Sprint(part), func(t *testing.T) {
 			t.Parallel()
 			seed := uint64(time.Now().UnixNano())
 			t.Logf("seed %d", seed)
 			r := rand.New(rand.NewPCG(seed, 0))
-			ops, system, addresses := operators(t)
+			ops, system, servers := operators(t)
 			op := ops[0]
 			exec(t, op, "CREATE DATABASE d")
-			real, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/d", addresses[0]))
+			real, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/d", servers[0].addr))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -529,12 +501,7 @@ func TestBranchesLikeCopies(t *testing.T) {
 			for _, name := range snapshots {
 				exec(t, op, "DROP SNAPSHOT "+name)
 			}
-			if n, err := system.HistoryKeys(); err != nil || n != 0 {
-				t.Errorf("%d keys of history are left, %v", n, err)
-			}
-			if n, err := system.Orphans(); err != nil || n != 0 {
-				t.Errorf("%d keys are left of dropped tables, %v", n, err)
-			}
+			system.none(t, "history", "orphans")
 		})
 	}
 }
@@ -542,8 +509,7 @@ func TestBranchesLikeCopies(t *testing.T) {
 // TestSnapshotsUnderLoad takes snapshots while many sessions move amounts between
 // accounts. Each has to show a moment between two transactions.
 func TestSnapshotsUnderLoad(t *testing.T) {
-	inside(t)
-	ops, system, addresses := operators(t)
+	ops, system, servers := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
 	exec(t, op, "CREATE TABLE d.accounts (id INT PRIMARY KEY, amount INT, KEY (amount))")
@@ -557,7 +523,7 @@ func TestSnapshotsUnderLoad(t *testing.T) {
 	for i := range 16 {
 		wg.Go(func() {
 			r := rand.New(rand.NewPCG(uint64(i), 7))
-			c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/d", addresses[i%2]))
+			c, err := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/d", servers[i%2].addr))
 			if err != nil {
 				t.Error(err)
 				return
@@ -634,7 +600,7 @@ func TestSnapshotsUnderLoad(t *testing.T) {
 	checks.Wait()
 	close(stop)
 	wg.Wait()
-	real, _ := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/d", addresses[0]))
+	real, _ := sql.Open("mysql", fmt.Sprintf("root:secret@tcp(%s)/d", servers[0].addr))
 	defer real.Close()
 	want(t, real, []string{"0|200", "0|1"}, correct)
 	checkAll(t, system, "d")
@@ -647,7 +613,6 @@ func TestSnapshotsUnderLoad(t *testing.T) {
 // TestSnapshotLimit gives up a snapshot with a large history while the instance
 // goes on.
 func TestSnapshotLimit(t *testing.T) {
-	inside(t)
 	ops, system, _ := operators(t)
 	op := ops[0]
 	exec(t, op, "CREATE DATABASE d")
@@ -689,18 +654,12 @@ func TestSnapshotLimit(t *testing.T) {
 	exec(t, op, "DROP BRANCH one")
 	exec(t, op, "DROP BRANCH two")
 	exec(t, op, "DROP SNAPSHOT small")
-	if n, err := system.HistoryKeys(); err != nil || n != 0 {
-		t.Errorf("%d keys of history are left, %v", n, err)
-	}
-	if n, err := system.Orphans(); err != nil || n != 0 {
-		t.Errorf("%d keys are left of dropped tables, %v", n, err)
-	}
+	system.none(t, "history", "orphans")
 }
 
 // TestTenantBranch branches a tenant, and lets time pass for a branch.
 func TestTenantBranch(t *testing.T) {
-	inside(t)
-	ops, system, _ := operators(t)
+	ops, _, _ := operators(t)
 	op := ops[0]
 	p1, p2 := freePort(t), freePort(t)
 	exec(t, op, fmt.Sprintf("CREATE TENANT shop ADMIN 'ann' IDENTIFIED BY 'one' PORT %d COMPATIBILITY 'mariadb'", p1))
@@ -717,16 +676,12 @@ func TestTenantBranch(t *testing.T) {
 	want(t, op, []string{"s|shop|1"}, "SELECT snapshot_name, tenant_name, branches FROM information_schema.fundb_snapshots")
 	fails(t, op, 1210, "CREATE SNAPSHOT x OF TENANT dev")
 	fails(t, op, 1210, "DROP TENANT shop")
-	if err := system.ChangeTenant("dev", func(x *store.Tenant) error {
-		past := time.Now().Add(-time.Second)
-		x.Branch.Expires = &past
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	exec(t, op, "ALTER SNAPSHOT s OF TENANT shop EXPIRE 1 MINUTE")
-	if err := system.CareForBranches(); err != nil {
-		t.Fatal(err)
+	begin := time.Now()
+	exec(t, op, "ALTER BRANCH dev EXPIRE 1 MINUTE")
+	exec(t, op, "ALTER SNAPSHOT s OF TENANT shop EXPIRE 1 HOUR")
+	eventually(t, op, 90*time.Second, []string{}, "SELECT branch_name FROM information_schema.fundb_branches")
+	if time.Since(begin) < 55*time.Second {
+		t.Error("the branch was dropped too early")
 	}
 	want(t, op, []string{}, "SHOW BRANCHES")
 	exec(t, op, "DROP TENANT shop")

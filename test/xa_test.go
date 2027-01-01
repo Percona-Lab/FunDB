@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/Percona-Lab/FunDB/internal/store"
 	"github.com/Percona-Lab/FunDB/test/coordinator"
 	"os"
 	"path/filepath"
@@ -313,14 +312,9 @@ func prepare(t *testing.T, c *sql.DB, xid string, queries ...string) {
 }
 
 // nothingLeft fails if there is anything of a prepared transaction in the database.
-func nothingLeft(t *testing.T, d *store.DB) {
+func nothingLeft(t *testing.T, d *instance) {
 	t.Helper()
-	if d == nil {
-		return
-	}
-	if n, err := d.PreparedKeys(); err != nil || n > 0 {
-		t.Errorf("%d keys of prepared transactions are left: %v", n, err)
-	}
+	d.none(t, "prepared")
 }
 
 // TestXALeftAlone has all servers that knew about prepared transactions go, and others
@@ -449,7 +443,7 @@ func transferXA(t *testing.T, long time.Duration, banks ...*coordinator.Bank) {
 }
 
 // bankOf returns a schema of a FunDB instance with several servers in a lock mode.
-func bankOf(t *testing.T, mode string) (*coordinator.Bank, *store.DB) {
+func bankOf(t *testing.T, mode string) (*coordinator.Bank, *instance) {
 	servers, stores := peerServers(t, 2, mode)
 	return &coordinator.Bank{Servers: servers}, stores[0]
 }
@@ -462,7 +456,7 @@ func TestXATransfers(t *testing.T) {
 			a, d := bankOf(t, mode)
 			b, e := bankOf(t, mode)
 			transferXA(t, 12*time.Second, a, b)
-			for _, d := range []*store.DB{d, e} {
+			for _, d := range []*instance{d, e} {
 				nothingLeft(t, d)
 				check(t, d, "t")
 			}

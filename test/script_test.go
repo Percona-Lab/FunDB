@@ -2,12 +2,12 @@ package test
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"math"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,59 +19,66 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"github.com/Percona-Lab/FunDB/internal/server"
 	"github.com/Percona-Lab/FunDB/internal/store"
 )
 
 var record = flag.Bool("record", false, "rewrite the expected results of TestScripts with those of the server at MYSQL_DSN")
 var relist = flag.Bool("known", false, "rewrite the lists of the statements that TestScripts lets differ")
 
+var heldOut = flag.String("heldout", "", "show: tell about the held-out statements like about the others; choose: choose them again")
+
+// heldOutFile names the held-out statements, a tenth of all. TestScripts counts how many of
+// them have the expected outcome and does not tell which ones have another, so that the
+// number says how good a server is for statements that nobody has looked at while it was
+// written. A line is the beginning of the hash of a script's name and a statement.
+const heldOutFile = "heldout/statements.txt"
+
+func heldOutKey(script, statement string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(script+"\n"+statement)))[:16]
+}
+
+// chooseHeldOut takes a fifth of the statements that read, which are half of all.
+func chooseHeldOut(t *testing.T, files []string) {
+	var list []string
+	for _, file := range files {
+		script, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(file, "testdata/"), ".sql")
+		for _, l := range strings.Split(string(script), "\n") {
+			key := heldOutKey(name, strings.TrimSuffix(l, ";"))
+			if n, _ := strconv.ParseUint(key, 16, 64); n%5 == 0 && reading.MatchString(l) {
+				list = append(list, key)
+			}
+		}
+	}
+	slices.Sort(list)
+	if err := os.WriteFile(heldOutFile, []byte(strings.Join(slices.Compact(list), "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var reading = regexp.MustCompile(`(?i)^\(*(SELECT|SHOW|WITH|VALUES|TABLE)\b`)
+
 // inMode returns a server for an instance in a compatibility mode.
-var inMode, leaveModes = func() (func(t *testing.T, mode store.Compat) (string, *store.DB), func()) {
-	addrs, dbs := map[store.Compat]string{}, map[store.Compat]*store.DB{}
-	var stops []func()
-	return func(t *testing.T, mode store.Compat) (string, *store.DB) {
+var inMode, leaveModes = func() (func(t *testing.T, mode store.Compat) (string, *instance), func()) {
+	programs := map[store.Compat]*program{}
+	return func(t *testing.T, mode store.Compat) (string, *instance) {
 			if mode == store.MySQL97 {
 				return addr, db
 			}
-			if external != "" {
-				if addrs[mode] == "" {
-					a, stop, err := launch(fmt.Sprintf("mode-%d", time.Now().UnixNano()), "secret", "-compatibility", mode.String())
-					if err != nil {
-						t.Fatal(err)
-					}
-					addrs[mode], stops = a, append(stops, stop)
+			if programs[mode] == nil {
+				p, err := start(fmt.Sprintf("mode-%d", time.Now().UnixNano()), "secret", how{mode: mode})
+				if err != nil {
+					t.Fatal(err)
 				}
-				return addrs[mode], nil
+				programs[mode] = p
 			}
-			if dbs[mode] == nil {
-				x, err := db.CreateTenant(store.Tenant{Name: mode.String()}, 1)
-				if err != nil {
-					t.Fatal(err)
-				}
-				d := db.Tenant(x)
-				if err := d.SetCompat(mode); err != nil {
-					t.Fatal(err)
-				}
-				const plugin = "caching_sha2_password"
-				if _, err = server.Prepare(d, "root", "secret", plugin, false); err != nil {
-					t.Fatal(err)
-				}
-				l, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				s, err := server.New(d, "", nil) // new accounts get the mode's plugin
-				if err != nil {
-					t.Fatal(err)
-				}
-				go s.Serve(l)
-				addrs[mode], dbs[mode] = l.Addr().String(), d
-			}
-			return addrs[mode], dbs[mode]
+			return programs[mode].addr, programs[mode].db
 		}, func() {
-			for _, stop := range stops {
-				stop()
+			for _, p := range programs {
+				p.stop()
 			}
 		}
 }()
@@ -102,6 +109,17 @@ func testScripts(t *testing.T, mode store.Compat) {
 	files = append(files, others...)
 	if err != nil || len(files) == 0 {
 		t.Fatal("no scripts", err)
+	}
+	if *heldOut == "choose" {
+		chooseHeldOut(t, files)
+	}
+	held, right, wrong := map[string]bool{}, 0, 0
+	if b, err := os.ReadFile(heldOutFile); err != nil {
+		t.Error(err)
+	} else {
+		for _, l := range strings.Fields(string(b)) {
+			held[l] = true
+		}
 	}
 	addr, db := inMode(t, mode)
 	list, known, still := "testdata/known."+mode.String(), map[string]bool{}, []string{}
@@ -164,6 +182,14 @@ func testScripts(t *testing.T, mode store.Compat) {
 						t.Errorf("statement %d is in %s, but has the expected outcome: %s", i+1, list, w[i])
 					}
 					continue
+				} else if held[heldOutKey(name, statements[i])] {
+					if same {
+						right++
+						continue
+					}
+					if wrong++; *heldOut != "show" {
+						continue
+					}
 				} else if same {
 					continue
 				}
@@ -177,6 +203,12 @@ func testScripts(t *testing.T, mode store.Compat) {
 				}
 			}
 		})
+	}
+	if !*record && !*relist {
+		t.Logf("held out: %d statements have the expected outcome, %d do not", right, wrong)
+		if wrong > 0 {
+			t.Error("some held-out statements have another outcome; -heldout=show tells which")
+		}
 	}
 	if *relist {
 		if err := os.WriteFile(list, []byte(strings.Join(still, "\n")+"\n"), 0o644); err != nil {

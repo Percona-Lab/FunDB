@@ -168,6 +168,7 @@ impl Binder<'_> {
         if runs.len() > 1 {
             for run in runs.iter_mut().filter(|r| r.len() > 1) {
                 let (distinct, how) = (run[0].distinct, run[0].how);
+                (run[0].distinct, run[0].how) = (false, Combined::Union); // nothing is before it
                 self.even_types(run);
                 let block = self.whole(std::mem::take(run))?;
                 run.push(Part {
@@ -333,9 +334,7 @@ impl Binder<'_> {
     }
 
     fn select_parts(&mut self, x: &SelectStmt, may_count: bool) -> Result<()> {
-        if x.select_into_opt.is_some() {
-            return Err(unsupported("SELECT ... INTO"));
-        }
+        self.intos += x.select_into_opt.is_some() as usize;
         crate::window::check(&x.window_specs)?;
         self.scope().named.specs = x.window_specs[..].into();
         let first = self.scopes.len() == 1;

@@ -445,7 +445,9 @@ func TestExportSecrets(t *testing.T) {
 }
 
 func TestExportTenants(t *testing.T) {
-	inside(t)
+	// These are the credentials of the machine.
+	t.Setenv("AWS_ACCESS_KEY_ID", fakestorage.Key)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", fakestorage.Secret)
 	ops, _, _ := operators(t)
 	port := freePort(t)
 	exec(t, ops[0], fmt.Sprintf("CREATE TENANT exporter ADMIN 'ann' IDENTIFIED BY 'one' PORT %d", port))
@@ -465,8 +467,6 @@ func TestExportTenants(t *testing.T) {
 	fails(t, c, 1290, "ALTER SERVER mine OPTIONS (HOST 'https://127.0.1.1')")
 	fails(t, c, 1290, "CREATE SERVER x FOREIGN DATA WRAPPER s3 OPTIONS (REGION 'us-east-1')")
 	// The credentials of the machine are not for tenants.
-	t.Setenv("AWS_ACCESS_KEY_ID", fakestorage.Key)
-	t.Setenv("AWS_SECRET_ACCESS_KEY", fakestorage.Secret)
 	options := fmt.Sprintf("FOREIGN DATA WRAPPER s3 OPTIONS (HOST '%s', DATABASE 'b', REGION '%s')", s.URL, fakestorage.Region)
 	exec(t, c, "CREATE SERVER anonymous "+options)
 	fails(t, c, 63985, "SELECT 1 INTO OUTFILE S3 's3://anonymous/z'")

@@ -237,6 +237,133 @@ PrimaryOpt:
 	}
 |
 `},
+	// SELECT a INTO @a FROM t, and INTO @a at the end
+	{"ast/dml.go", `	FieldsInfo *FieldsClause
+	LinesInfo  *LinesClause
+}
+
+// Restore implements Node interface.
+func (n *SelectIntoOption)`, `	FieldsInfo *FieldsClause
+	LinesInfo  *LinesClause
+	// Vars are user variables, or variables of a routine, that get the values of the row.
+	Vars []*ColumnNameOrUserVar
+	// Twice tells that the query has two of them.
+	Twice bool
+}
+
+// Restore implements Node interface.
+func (n *SelectIntoOption)`},
+	{"ast/dml.go", `	if n.Tp != SelectIntoOutfile {
+`, `	if n.Tp == SelectIntoVars {
+		ctx.WriteKeyWord("INTO ")
+		for i, v := range n.Vars {
+			if i > 0 {
+				ctx.WritePlain(",")
+			}
+			if err := v.Restore(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if n.Tp != SelectIntoOutfile {
+`},
+	{"parser.y", `	SelectStmtIntoOption                   "SELECT statement into clause"
+`, `	SelectInto                             "INTO of a SELECT statement"
+	SelectStmtIntoOption                   "SELECT statement into clause"
+`},
+	{"parser.y", `%precedence empty
+`, `%precedence empty
+%precedence lowerThanInto
+%precedence into
+`},
+	{"parser.y", `	"SELECT" SelectStmtOpts SelectStmtFieldList HavingClause
+	{
+`, `	"SELECT" SelectStmtOpts SelectStmtFieldList HavingClause SelectInto
+	{
+		st := &ast.SelectStmt{
+			SelectStmtOpts: $2.(*ast.SelectStmtOpts),
+			Distinct:       $2.(*ast.SelectStmtOpts).Distinct,
+			Fields:         $3.(*ast.FieldList),
+			Kind:           ast.SelectStmtKindSelect,
+			SelectIntoOpt:  $5.(*ast.SelectIntoOption),
+		}
+		if st.SelectStmtOpts.TableHints != nil {
+			st.TableHints = st.SelectStmtOpts.TableHints
+		}
+		if $4 != nil {
+			st.Having = $4.(*ast.HavingClause)
+		}
+		$$ = st
+	}
+|	"SELECT" SelectStmtOpts SelectStmtFieldList HavingClause %prec lowerThanInto
+	{
+`},
+	{"parser.y", `SelectStmtIntoOption:
+	{
+		$$ = nil
+	}
+|	"INTO" "OUTFILE"`, `SelectStmtIntoOption:
+	{
+		$$ = nil
+	}
+|	SelectInto
+
+SelectInto:
+	"INTO" ColumnNameOrUserVariableList
+	{
+		$$ = &ast.SelectIntoOption{Tp: ast.SelectIntoVars, Vars: $2.([]*ast.ColumnNameOrUserVar)}
+	}
+|	"INTO" "OUTFILE"`},
+	{"parser.y", `			st.SelectIntoOpt = $7.(*ast.SelectIntoOption)
+`, `			x := $7.(*ast.SelectIntoOption)
+			x.Twice = st.SelectIntoOpt != nil
+			st.SelectIntoOpt = x
+`},
+	{"parser.y", `			st.SelectIntoOpt = $5.(*ast.SelectIntoOption)
+`, `			x := $5.(*ast.SelectIntoOption)
+			x.Twice = st.SelectIntoOpt != nil
+			st.SelectIntoOpt = x
+`},
+	{"parser.y", `|	SelectStmtFromDualTable SelectStmtGroup OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption
+	{
+		st := $1.(*ast.SelectStmt)
+		if $2 != nil {
+			st.GroupBy = $2.(*ast.GroupByClause)
+		}
+		if $3 != nil {
+			st.OrderBy = $3.(*ast.OrderByClause)
+		}
+		if $4 != nil {
+			st.Limit = $4.(*ast.Limit)
+		}
+		if $5 != nil {
+			st.LockInfo = $5.(*ast.SelectLockInfo)
+		}
+		if $6 != nil {
+			st.SelectIntoOpt = $6.(*ast.SelectIntoOption)
+		}
+`, `|	SelectStmtFromDualTable SelectStmtGroup OrderByOptional SelectStmtLimitOpt SelectLockOpt SelectStmtIntoOption
+	{
+		st := $1.(*ast.SelectStmt)
+		if $2 != nil {
+			st.GroupBy = $2.(*ast.GroupByClause)
+		}
+		if $3 != nil {
+			st.OrderBy = $3.(*ast.OrderByClause)
+		}
+		if $4 != nil {
+			st.Limit = $4.(*ast.Limit)
+		}
+		if $5 != nil {
+			st.LockInfo = $5.(*ast.SelectLockInfo)
+		}
+		if $6 != nil {
+			x := $6.(*ast.SelectIntoOption)
+			x.Twice = st.SelectIntoOpt != nil
+			st.SelectIntoOpt = x
+		}
+`},
 	// MATCH is a value like others, and needs no parentheses around the columns.
 	{"parser.y", `|	"MATCH" '(' ColumnNameList ')' "AGAINST" '(' BitExpr FulltextSearchModifierOpt ')'
 	{
