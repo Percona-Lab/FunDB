@@ -14,25 +14,32 @@ use crate::optimize::Costs;
 use crate::plan::{Before, Planner};
 use crate::query::{Block, Output};
 use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
+use crate::stats::Pattern;
 use crate::text::{Normal, normalise};
 use crate::types::{Firm, Type};
 use crate::variables::Vars;
 use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Node, Operand, Result};
 use fundb_parser::{
-    self as parser, Expr as Ast, NodeRef, Parser, SelectLockType, ShowStmt, Stmt, deep,
+    self as parser, Expr as Ast, HintData, NodeRef, Parser, SelectLockType, SetOprNode, ShowStmt,
+    Stmt, deep,
 };
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
 use fundb_wire::Columns;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 /// The syntax tree of a text.
 pub struct Shape {
     id: u64,
     pub statements: Vec<Stmt>,
+    /// For statistics, if it is one statement without a plan.
+    pub pattern: OnceLock<Arc<Pattern>>,
+    /// How long the hint MAX_EXECUTION_TIME allows it to take. 0 is for ever.
+    pub time: Option<Duration>,
     /// Where the parameters are in the text.
     pub markers: Vec<u32>,
     /// It names tables. Without them a statement needs no transaction.
@@ -54,6 +61,7 @@ impl Shape {
             shape.note(s.into());
         }
         shape.markers.sort_unstable();
+        shape.time = statements.first().and_then(time_of);
         shape.statements = statements;
         shape
     }
@@ -69,6 +77,8 @@ impl Shape {
         Shape {
             id: 0,
             statements: vec![],
+            pattern: OnceLock::new(),
+            time: None,
             markers: vec![],
             tables: false,
             locks: false,
@@ -144,6 +154,8 @@ pub struct Planned {
     /// Tables of which it was made without statistics.
     missing: Vec<Arc<Table>>,
     packing: Arc<fundb_store::compress::Dictionaries>,
+    /// For statistics.
+    pub pattern: OnceLock<Arc<Pattern>>,
 }
 
 impl Planned {
@@ -207,6 +219,24 @@ fn looks_up(s: &Stmt) -> bool {
             | Stmt::Commit(_)
             | Stmt::Rollback(_)
     )
+}
+
+/// What the hint MAX_EXECUTION_TIME says in the first SELECT of a statement.
+fn time_of(s: &Stmt) -> Option<Duration> {
+    let hints = match s {
+        Stmt::Select(x) => &x.table_hints,
+        Stmt::SetOpr(x) => match x.select_list.selects.first()? {
+            SetOprNode::Select(x) => &x.table_hints,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    hints.iter().find_map(|h| match h.hint_data {
+        HintData::Uint(ms) if h.hint_name.l().as_bytes() == b"max_execution_time" => {
+            Some(Duration::from_millis(ms.min(u32::MAX as u64)))
+        }
+        _ => None,
+    })
 }
 
 fn walk(n: NodeRef, f: &mut dyn FnMut(NodeRef)) {
@@ -672,6 +702,7 @@ fn make(
         tests,
         missing,
         packing: catalog.packing.clone(),
+        pattern: OnceLock::new(),
     };
     Ok((planned, fixed))
 }

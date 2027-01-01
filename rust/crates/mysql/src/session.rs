@@ -12,6 +12,7 @@ use crate::fields;
 use crate::front::{Front, lock};
 use crate::listing::ERROR;
 use crate::statement::{self, Planned, Purpose, Scratch, Shape, Statements, Task, Values};
+use crate::stats::{About, Counter, One, Reading, Slot, Stats, shown};
 use crate::variables::{Globals, Vars};
 use fundb_engine::{Account, Context, Counts, Error, Numbers, Pool, Raised, Result, Run};
 use fundb_parser::{Stmt, deep};
@@ -20,9 +21,11 @@ use fundb_store::{
     Stop, Txn, Value,
 };
 use fundb_wire::{Columns, protocol::status};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::pin::pin;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the sessions of a server share.
 pub struct Server {
@@ -33,7 +36,8 @@ pub struct Server {
     pub account: Arc<Account>,
     /// The most that one session may use, 0 for no limit.
     pub session_memory: i64,
-    sessions: Mutex<BTreeMap<u64, Entry>>,
+    /// What statements took, and who is connected.
+    pub stats: Arc<Stats>,
     tools: Mutex<Vec<Tools>>,
     most_tools: usize,
 }
@@ -76,13 +80,6 @@ impl Drop for Borrowed<'_> {
     }
 }
 
-/// What others can do with a session.
-#[derive(Clone)]
-struct Entry {
-    stop: Stop,
-    end: Arc<dyn Fn() + Send + Sync>,
-}
-
 /// The server's limits.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -96,13 +93,14 @@ pub struct Limits {
 
 impl Server {
     pub fn new(db: Database, limits: Limits) -> Server {
+        let account = Account::top("server", limits.memory);
         Server {
+            stats: Arc::new(Stats::new(db.clone(), account.clone())),
             db,
             globals: Arc::default(),
             statements: Statements::new(limits.trees, limits.plans),
-            account: Account::top("server", limits.memory),
+            account,
             session_memory: limits.session_memory,
-            sessions: Mutex::default(),
             tools: Mutex::default(),
             most_tools: 2 * std::thread::available_parallelism().map_or(1, |n| n.get()),
         }
@@ -126,14 +124,14 @@ impl Server {
 
     /// Stops the statement of a session, or ends the session. Returns whether it is there.
     pub fn kill(&self, id: u64, statement_only: bool) -> bool {
-        let entry = lock(&self.sessions).get(&id).cloned();
-        if let Some(e) = &entry {
-            e.stop.stop();
-            if !statement_only {
-                (e.end)();
-            }
+        let Some(s) = self.stats.session(id) else {
+            return false;
+        };
+        s.stop.stop();
+        if !statement_only {
+            (s.end)();
         }
-        entry.is_some()
+        true
     }
 
     /// The state that new sessions have, see `Session::status`.
@@ -142,7 +140,7 @@ impl Server {
     }
 
     pub fn connections(&self) -> usize {
-        lock(&self.sessions).len()
+        self.stats.connections()
     }
 }
 
@@ -180,7 +178,21 @@ pub struct Session {
     pub(crate) named: HashMap<String, Arc<Prepared>>,
     account: Arc<Account>,
     pub stop: Stop,
+    pub slot: Arc<Slot>,
+    /// What is known so far of the statement that runs.
+    facts: Facts,
     id: u64,
+}
+
+/// What a statement has done, for statistics.
+#[derive(Default)]
+struct Facts {
+    plan: Option<Arc<Planned>>,
+    counts: Counts,
+    /// For the client.
+    rows: u64,
+    affected: u64,
+    retries: u64,
 }
 
 /// The most that one chunk can hold if sessions have no limit: the accounts of memory do not see
@@ -226,6 +238,7 @@ struct Attempt<'x> {
     catalog: &'x Arc<Catalog>,
     /// The most rows for the client.
     limit: u64,
+    slot: &'x Slot,
     /// It should lock rows and does not. See `Done::doubtful`.
     unlocked: bool,
     most_warnings: usize,
@@ -245,7 +258,15 @@ impl Attempt<'_> {
         run.cx.most_warnings = self.most_warnings;
         run.txn = txn;
         let p = self.plan;
-        let done = drive(p, &mut run, sink, self.catalog, self.limit, given).await;
+        let done = drive(
+            p,
+            &mut run,
+            sink,
+            self.catalog,
+            (self.limit, self.slot),
+            given,
+        )
+        .await;
         let mut params = std::mem::take(&mut run.cx.params);
         params.truncate(given);
         *self.values = params;
@@ -272,7 +293,7 @@ async fn drive(
     run: &mut Run<'_>,
     sink: Option<&mut Sink<'_, '_>>,
     catalog: &Arc<Catalog>,
-    limit: u64,
+    (limit, slot): (u64, &Slot),
     given: usize,
 ) -> Result<u64> {
     let params = &mut run.cx.params;
@@ -329,7 +350,10 @@ async fn drive(
                 return Err(Failure::DefinitionChanged.into());
             }
             confirmed = true;
-            sink.flush().await?;
+            slot.sending.store(true, Relaxed);
+            let sent = sink.flush().await;
+            slot.sending.store(false, Relaxed);
+            sent?;
         }
     }
     Ok(rows)
@@ -375,17 +399,27 @@ impl Session {
         host: &str,
         end: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Session> {
-        let vars = Vars::new(&server.globals)?;
+        Session::at(server, id, user, host, host.into(), end)
+    }
+
+    /// The same for a client at an address, which is the host with a port.
+    pub fn at(
+        server: &Arc<Server>,
+        id: u64,
+        user: &str,
+        host: &str,
+        address: String,
+        end: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Session> {
+        let mut vars = Vars::new(&server.globals)?;
+        vars.stats = Some(server.stats.clone());
         {
             let mut shared = lock(&vars.shared);
             (shared.id, shared.user, shared.host) = (id, user.into(), host.into());
         }
         let stop = Stop::default();
-        let entry = Entry {
-            stop: stop.clone(),
-            end,
-        };
-        lock(&server.sessions).insert(id, entry);
+        let slot = Arc::new(Slot::new(id, user, host, address, stop.clone(), end));
+        server.stats.enter(slot.clone());
         Ok(Session {
             server: server.clone(),
             vars,
@@ -398,6 +432,8 @@ impl Session {
             named: HashMap::new(),
             account: Account::below(&server.account, "session", server.session_memory),
             stop,
+            slot,
+            facts: Facts::default(),
             id,
         })
     }
@@ -409,7 +445,10 @@ impl Session {
             let s = lock(&self.vars.shared);
             (s.user.clone(), s.host.clone())
         };
-        self.vars = Vars::new(&self.server.globals)?;
+        self.server.stats.settle(&mut self.vars.own);
+        let mut vars = Vars::new(&self.server.globals)?;
+        (vars.stats, vars.cipher) = (self.vars.stats.take(), self.vars.cipher.take());
+        self.vars = vars;
         {
             let mut s = lock(&self.vars.shared);
             (s.id, s.user, s.host, s.schema) = (self.id, user, host, self.schema.clone());
@@ -435,6 +474,26 @@ impl Session {
         mut answer: Answer<'_, '_>,
     ) -> Result<()> {
         self.stop.reset();
+        let begin = Instant::now();
+        self.slot.begins(sql, false, begin);
+        self.vars.own.count(Counter::Questions);
+        let mut end = begin;
+        let done = self.texts(sql, several, &mut answer, &mut end).await;
+        if end == begin {
+            end = self.observe(begin, sql, None, None, &done);
+        }
+        self.slot.ends(end);
+        done
+    }
+
+    /// Runs the statements of a text. `time` is when the last one has ended.
+    async fn texts(
+        &mut self,
+        sql: &[u8],
+        several: bool,
+        answer: &mut Answer<'_, '_>,
+        time: &mut Instant,
+    ) -> Result<()> {
         let server = self.server.clone();
         let mut tools = server.tools();
         let read = server.statements.read(sql, &self.vars, &mut tools.scratch);
@@ -459,16 +518,12 @@ impl Session {
         }
         for (i, s) in shape.statements.iter().enumerate() {
             let more = i + 1 < n;
-            self.statement(
-                &shape,
-                s,
-                &mut literals,
-                true,
-                &mut answer,
-                more,
-                &mut tools,
-            )
-            .await?;
+            let done = self
+                .statement(&shape, s, &mut literals, true, answer, more, &mut tools)
+                .await;
+            let text = if n > 1 { text_of(s) } else { sql };
+            *time = self.observe(*time, text, Some(s), Some(&shape), &done);
+            done?;
         }
         Ok(())
     }
@@ -528,14 +583,129 @@ impl Session {
         mut answer: Answer<'_, '_>,
     ) -> Result<()> {
         self.stop.reset();
+        let begin = Instant::now();
+        let s = &p.shape.statements[0];
+        self.slot.begins(text_of(s), true, begin);
+        self.vars.own.count(Counter::Questions);
+        self.vars.own.count(Counter::Com_stmt_execute);
+        let done = self.execute_now(p, values, &mut answer).await;
+        let end = self.observe(begin, text_of(s), Some(s), Some(&p.shape), &done);
+        self.slot.ends(end);
+        done
+    }
+
+    async fn execute_now(
+        &mut self,
+        p: &Prepared,
+        values: &mut Vec<OwnedValue>,
+        answer: &mut Answer<'_, '_>,
+    ) -> Result<()> {
         if values.len() != p.params() {
             return self.failed(error(1210, "Incorrect arguments to EXECUTE"));
         }
         let s = &p.shape.statements[0];
         let server = self.server.clone();
         let mut tools = server.tools();
-        self.statement(&p.shape, s, values, false, &mut answer, false, &mut tools)
+        self.statement(&p.shape, s, values, false, answer, false, &mut tools)
             .await
+    }
+
+    /// Adds a statement to the statistics and returns when it has ended.
+    fn observe(
+        &mut self,
+        begin: Instant,
+        text: &[u8],
+        statement: Option<&Stmt>,
+        shape: Option<&Shape>,
+        done: &Result<()>,
+    ) -> Instant {
+        let facts = std::mem::take(&mut self.facts);
+        let work = self.txn.as_mut().map(|t| std::mem::take(&mut t.work));
+        let stats = &self.server.stats;
+        let own = &mut self.vars.own;
+        let mut conflict = false;
+        if let Err(e) = done {
+            match sent(e).code {
+                1213 | 1020 => {
+                    conflict = true;
+                    own.count(Counter::Fundb_conflicts);
+                }
+                1205 => own.count(Counter::Fundb_lock_timeouts),
+                _ if matches!(e, Error::Memory(_)) => {
+                    stats.too_large.fetch_add(1, Relaxed);
+                }
+                _ => {}
+            }
+        }
+        for _ in 0..facts.retries {
+            own.count(Counter::Fundb_retries);
+        }
+        let mut one = One {
+            begin,
+            end: Instant::now(),
+            failed: done.is_err(),
+            conflict,
+            retries: facts.retries,
+            warnings: self.vars.warned.saturating_sub(done.is_err() as u64),
+            sent: facts.rows,
+            affected: facts.affected,
+            work: work.unwrap_or_default(),
+            throttled: Duration::ZERO,
+            received: 0,
+            returned: 0,
+        };
+        let known = match (&facts.plan, shape) {
+            (Some(p), _) => Some(&p.pattern),
+            (None, Some(s)) if s.statements.len() == 1 => Some(&s.pattern),
+            _ => None,
+        };
+        let about = About {
+            known,
+            schema: self.schema.as_deref(),
+            text,
+            reading: Reading {
+                ansi_quotes: self.vars.modes.ansi_quotes,
+                no_escapes: self.vars.modes.no_escapes,
+            },
+            statement,
+        };
+        let slow = one.time() >= self.vars.slow_after;
+        if slow {
+            own.count(Counter::Slow_queries);
+        }
+        stats.add(own, about, &mut one, &facts.counts);
+        if slow && self.server.globals.is_on("slow_query_log") {
+            self.log_slow(&one, text, done);
+        }
+        one.end
+    }
+
+    /// Writes a statement to the log of the server.
+    #[cold]
+    fn log_slow(&self, x: &One, text: &[u8], done: &Result<()>) {
+        let ms = |d: Duration| d.as_micros() as f64 / 1000.0;
+        let failure = done.as_ref().err().map(|e| sent(e).message.to_string());
+        let (w, slot) = (&x.work, &self.slot);
+        eprintln!(
+            "slow statement ms={} user={:?} host={:?} connection={} schema={:?} lock_ms={} \
+             throttled_ms={} rows_examined={} rows_sent={} rows_affected={} read_requests={} \
+             bytes_read={} retries={} error={:?} statement={:?}",
+            ms(x.time()),
+            slot.user,
+            slot.host,
+            self.id,
+            self.schema.as_deref().unwrap_or_default(),
+            ms(w.waited),
+            ms(x.throttled),
+            w.rows,
+            x.sent,
+            x.affected,
+            w.requests,
+            w.read,
+            x.retries,
+            failure.unwrap_or_default(),
+            shown(text, 4096),
+        );
     }
 
     /// The same from within another statement.
@@ -566,29 +736,57 @@ impl Session {
             self.vars.last = self.vars.counted();
         }
         self.vars.notes.clear();
+        self.vars.own.statement(s);
+        let limit = match shape.time {
+            Some(t) => t,
+            None if needs_rows(s) => self.vars.select_time,
+            None => Duration::ZERO,
+        };
+        let limit = match (limit, self.vars.statement_time) {
+            (a, Duration::ZERO) => a,
+            (Duration::ZERO, b) => b,
+            (a, b) => a.min(b),
+        };
+        let stop = self.stop.clone();
+        let work = self.perform(shape, s, values, literals, answer, more, tools);
+        let done = match limit {
+            Duration::ZERO => work.await,
+            limit => Box::pin(limited(work, limit, &stop)).await,
+        };
+        match done {
+            Ok(()) => Ok(()),
+            Err(e) => self.failed(e),
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    async fn perform(
+        &mut self,
+        shape: &Shape,
+        s: &Stmt,
+        values: &mut Vec<OwnedValue>,
+        literals: bool,
+        answer: &mut Answer<'_, '_>,
+        more: bool,
+        tools: &mut Tools,
+    ) -> Result<()> {
         let task = match s {
             _ if needs_rows(s) => Some(Task::Query(s)),
             _ if is_change(s) => Some(Task::Change(s)),
             Stmt::Show(x) => Some(Task::Show(x)),
             _ => None,
         };
-        let done = match task {
-            Some(task) => {
-                self.run(shape, task, values, literals, answer, more, tools)
-                    .await
-            }
-            None => {
-                let done = Box::pin(self.command(s, answer, more)).await;
-                if done.is_ok() {
-                    self.end_notes();
-                }
-                done
-            }
-        };
-        match done {
-            Ok(()) => Ok(()),
-            Err(e) => self.failed(e),
+        if let Some(task) = task {
+            return self
+                .run(shape, task, values, literals, answer, more, tools)
+                .await;
         }
+        let done = Box::pin(self.command(s, answer, more)).await;
+        self.facts.plan = None; // that of a statement within this one
+        if done.is_ok() {
+            self.end_notes();
+        }
+        done
     }
 
     /// Keeps an error for SHOW WARNINGS and passes it on.
@@ -816,13 +1014,14 @@ impl Session {
                         },
                         unlocked: shape.shares && self.vars.lock_mode == LockMode::Optimistic,
                         most_warnings: self.vars.most_warnings,
+                        slot: &self.slot,
                     };
                     let done = attempt.run(txn.as_deref_mut(), sink.as_mut()).await;
                     let left = match (&mut txn, &mut running) {
                         (Some(t), Some(r)) => leave(t, r, done).await,
                         _ => done.map(|d| Some(d.value)),
                     };
-                    match left {
+                    let left = match left {
                         Ok(Some(ran)) => {
                             let about = (&plan.purpose, found);
                             if let Purpose::Insert(i) = plan.purpose
@@ -835,10 +1034,14 @@ impl Session {
                                 self.vars.notes.extend(old);
                             }
                             let o = ended(&mut self.vars, about, &ran, &numbers, said);
+                            self.facts.counts = ran.counts;
+                            self.facts.rows += ran.rows;
+                            self.facts.affected += o.affected;
                             match sink {
                                 Some(s) => s.finish(o, more),
                                 None => answer.ok(o, more),
                             }
+                            self.facts.plan = Some(plan);
                             self.account.settle();
                             if tables && !open {
                                 // This was the transaction that they were set for.
@@ -851,7 +1054,9 @@ impl Session {
                             self.vars.notes.append(&mut said.warnings);
                             Err(e)
                         }
-                    }
+                    };
+                    self.facts.plan = Some(plan);
+                    left
                 }
             };
             match left {
@@ -860,6 +1065,7 @@ impl Session {
                         break Err::<(), _>(Failure::DefinitionChanged.into());
                     }
                     numbers.again();
+                    self.facts.retries += 1;
                 }
                 Err(e) => {
                     answer.take_back();
@@ -878,6 +1084,32 @@ impl Session {
         self.account.settle();
         done
     }
+}
+
+/// Ends a statement that takes longer than it may.
+async fn limited(
+    work: impl Future<Output = Result<()>>,
+    limit: Duration,
+    stop: &Stop,
+) -> Result<()> {
+    let mut work = pin!(work);
+    tokio::select! {
+        biased;
+        done = &mut work => return done,
+        _ = tokio::time::sleep(limit) => stop.stop(),
+    }
+    match work.await {
+        Err(Error::Stopped) => {}
+        Err(Error::Store(f)) if matches!(*f, Failure::Interrupted) => {}
+        done => return done,
+    }
+    let text = "Query execution was interrupted, maximum statement execution time exceeded";
+    Err(error(3024, text))
+}
+
+/// The text of a statement as it was parsed.
+fn text_of(s: &Stmt) -> &[u8] {
+    s.text().map_or(&[], |t| t.original())
 }
 
 const OLD_VALUES: &str = "'VALUES function' is deprecated and will be removed in a future \
@@ -969,7 +1201,8 @@ fn ended(
 
 impl Drop for Session {
     fn drop(&mut self) {
-        lock(&self.server.sessions).remove(&self.id);
+        self.server.stats.settle(&mut self.vars.own);
+        self.server.stats.leave(self.id);
     }
 }
 

@@ -8,6 +8,7 @@ use crate::fields::of_type;
 use crate::front::lock;
 use crate::session::{Session, not_supported};
 use crate::statement::Shape;
+use crate::stats::tables;
 use crate::types::Type;
 use crate::{convert, ddl};
 use fundb_engine::{Error, Result};
@@ -103,6 +104,9 @@ impl Session {
                 };
                 if !self.server.kill(id, x.query) {
                     return Err(error(1094, format!("Unknown thread id: {id}")));
+                }
+                if self.stop.is_stopped() {
+                    return Err(Error::Stopped); // it was this session
                 }
             }
             Stmt::AnalyzeTable(x) => return self.analyze(x, answer, more).await,
@@ -222,6 +226,7 @@ impl Session {
         }
         self.schema = Some(name.into());
         lock(&self.vars.shared).schema = self.schema.clone();
+        self.slot.uses(self.schema.clone());
         Ok(())
     }
 
@@ -390,6 +395,7 @@ impl Session {
                 if self.schema.as_deref() == Some(&*name) {
                     self.schema = None;
                     lock(&self.vars.shared).schema = None;
+                    self.slot.uses(None);
                 }
                 Ok(n as u64)
             }
@@ -397,6 +403,14 @@ impl Session {
             Stmt::DropTable(x) => self.drop_tables(x).await.map(|()| 0),
             Stmt::TruncateTable(x) => {
                 let (schema, name) = (self.schema_of(&x.table)?, x.table.name.o().as_str());
+                if tables::forget(
+                    &self.server.stats,
+                    db.cached_catalog().as_deref(),
+                    &schema,
+                    &name,
+                )? {
+                    return Ok(0);
+                }
                 let done = db.truncate_table((&schema, &name)).await;
                 done.map_err(|e| ddl::explain(e, &schema, &name))?;
                 Ok(0)
