@@ -17,6 +17,9 @@ mv out/*.rs ../../crates/parser/src/
 cd ../.. && cargo fmt -p fundb-parser
 ```
 
+`gen/changes.go` has what MySQL knows and TiDB's grammar does not. The generator applies it to a copy of TiDB's parser in
+`work/`, where goyacc makes new tables; it stops if the grammar has conflicts.
+
 For a new version of TiDB's parser: change `go.mod`, run this, build, and make the checksums again.
 
 ## `dump`: what the Go parser makes of statements
@@ -31,7 +34,7 @@ parser, `testdata/fundb.sql` from FunDB's `internal` and `test`. MySQL's own tes
 add them here.
 
 ```
-go build -o godump ./dump
+go build -modfile work.mod -o godump ./dump   # after gen, with the same changes
 T=../../crates/parser/testdata
 M=ANSI_QUOTES,PIPES_AS_CONCAT,NO_BACKSLASH_ESCAPES,IGNORE_SPACE,HIGH_NOT_PRECEDENCE,REAL_AS_FLOAT
 for c in tidb fundb; do

@@ -85,7 +85,7 @@ func loadWorld() *world {
 			Selections: map[*ast.SelectorExpr]*types.Selection{}, Implicits: map[ast.Node]types.Object{},
 		},
 		pkgs:  map[string]*pkg{},
-		dir:   strings.TrimSpace(string(out)),
+		dir:   changed(strings.TrimSpace(string(out))),
 		funcs: map[*types.Func]*ast.FuncDecl{},
 	}
 	w.std = importer.ForCompiler(w.fset, "source", nil)
