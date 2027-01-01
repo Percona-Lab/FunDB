@@ -71,6 +71,7 @@ pub mod statement;
 pub mod stats;
 pub mod text;
 pub mod types;
+pub mod usage;
 pub mod value;
 pub mod variables;
 pub mod window;

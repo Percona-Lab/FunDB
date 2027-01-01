@@ -30,6 +30,9 @@ Times are of one core of the development machine (EPYC 7713), best of 30 rounds,
 
 Not changed, as nothing was found that pays: the tuples of keys apart from text, the version byte, `PART_SIZE` and how values are kept
 apart, the blocks of zlib and LZ4, and the names in the JSON of definitions.
+* **What accounts and tenants have used** (`"k"` and `"z"`): one value has all numbers of an hour, or of all time, instead of a key for each number, and request
+  units are computed from the others. The time of a server's last report is the read version of FoundationDB and not the clock of its machine. See
+  `store/src/usage.rs`. What 27.1.1 has counted is not read.
 
 ## Steps
 

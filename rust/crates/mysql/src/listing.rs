@@ -141,7 +141,7 @@ pub(crate) fn tables_of<'c>(c: &'c Catalog, schema: Option<&str>) -> Vec<&'c Arc
 type Make = fn(&Vars, &Catalog) -> Result<Listing>;
 
 /// The tables of `information_schema`.
-const TABLES: [(&str, Make); 26] = [
+const TABLES: [(&str, Make); 28] = [
     ("SCHEMATA", schemata),
     ("TABLES", table_rows),
     ("COLUMNS", column_rows),
@@ -157,6 +157,8 @@ const TABLES: [(&str, Make); 26] = [
     ("SESSION_STATUS", tables::session_status),
     ("FUNDB_STATEMENTS", tables::statements),
     ("FUNDB_LOCK_WAITS", tables::lock_waits),
+    ("FUNDB_ACCOUNTS", crate::usage::accounts),
+    ("FUNDB_ACCOUNT_USAGE", crate::usage::account_hours),
     ("USER_PRIVILEGES", show::user_privileges),
     ("SCHEMA_PRIVILEGES", show::schema_privileges),
     ("TABLE_PRIVILEGES", show::table_privileges),
