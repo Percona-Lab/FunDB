@@ -1,81 +1,14 @@
 //! Statements of sessions, with their results, errors and warnings. They need a FoundationDB, which
 //! FDB_CLUSTER_FILE names.
 
-use fundb_engine::Error;
+mod common;
+
+use common::*;
 use fundb_mysql::error::sent;
-use fundb_mysql::session::{Limits, Server, Session};
+use fundb_mysql::session::{Server, Session};
 use fundb_store::catalog::AccountName;
-use fundb_store::{Database, Options};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-
-struct Client(Session);
-
-async fn server(name: &str) -> Arc<Server> {
-    let db = Database::open(Options {
-        keyspace: format!("sessions-{name}"),
-        ..Options::default()
-    });
-    let server = serving(db.await.unwrap());
-    let mut c = client(&server);
-    c.run("DROP DATABASE IF EXISTS s; CREATE DATABASE s").await;
-    server
-}
-
-fn serving(db: Database) -> Arc<Server> {
-    let limits = Limits {
-        plugin: None,
-        memory: 1 << 30,
-        session_memory: 64 << 20,
-        trees: 4 << 20,
-        plans: 4 << 20,
-    };
-    Arc::new(Server::new(db, limits))
-}
-
-fn client(server: &Arc<Server>) -> Client {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Relaxed);
-    Client(Session::new(server, id, "root", "localhost", Arc::new(|| {})).unwrap())
-}
-
-impl Client {
-    /// The rows as text, with `|` between the values.
-    async fn try_rows(&mut self, sql: &str) -> Result<Vec<String>, Error> {
-        let kept = self.0.ask(sql).await?;
-        let text = |v: &fundb_store::OwnedValue| {
-            let mut s = vec![];
-            v.get().write_text(&mut s);
-            String::from_utf8_lossy(&s).into_owned()
-        };
-        let row = |r: &Vec<_>| r.iter().map(text).collect::<Vec<_>>().join("|");
-        Ok(kept.rows.iter().map(row).collect())
-    }
-
-    async fn rows(&mut self, sql: &str) -> Vec<String> {
-        let rows = self.try_rows(sql).await;
-        rows.unwrap_or_else(|e| panic!("{sql}: {}", sent(&e).message))
-    }
-
-    async fn run(&mut self, sql: &str) {
-        for s in sql.split(';') {
-            self.rows(s).await;
-        }
-    }
-
-    async fn is(&mut self, sql: &str, rows: &[&str]) {
-        assert_eq!(self.rows(sql).await, rows, "{sql}");
-    }
-
-    async fn fails(&mut self, sql: &str, code: u16) {
-        match self.try_rows(sql).await {
-            Ok(rows) => panic!("{sql}: {rows:?}"),
-            Err(e) => assert_eq!(sent(&e).code, code, "{sql}: {}", sent(&e).message),
-        }
-    }
-}
-
 const TABLES: &str = "USE s; \
     CREATE TABLE a (id INT PRIMARY KEY, k INT, v VARCHAR(10), n DECIMAL(8,2), KEY (k), KEY (v, k)); \
     CREATE TABLE b (id INT AUTO_INCREMENT PRIMARY KEY, k INT, d DATE, UNIQUE KEY (k)); \
@@ -1003,6 +936,129 @@ async fn sleeping() {
     );
 }
 
+/// The answers are those of MySQL 9.7.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_zones() {
+    let server = server("zones").await;
+    let mut c = client(&server);
+    c.run("USE s; SET time_zone='Europe/Berlin'").await;
+    c.run(
+        "CREATE TABLE z (id INT PRIMARY KEY, ts TIMESTAMP NULL, t3 TIMESTAMP(3) NULL, dt DATETIME, \
+         d TIMESTAMP NOT NULL DEFAULT '2026-07-01 12:00:00', KEY (ts)); \
+         INSERT INTO z (id, ts, dt) VALUES (1, '2026-10-25 02:30:00', '2026-10-25 02:30:00'), \
+         (2, '2026-07-01 00:00:00', '2026-07-01 00:00:00'), (3, NULL, NULL)",
+    )
+    .await;
+    // An hour that there is twice: both moments are found, whether by index or not.
+    c.run("SET time_zone='UTC'; INSERT INTO z (id, ts) VALUES (4, '2026-10-25 01:30:00')")
+        .await;
+    c.is(
+        "SELECT id, ts, d, unix_timestamp(ts) FROM z WHERE id <> 3 ORDER BY id",
+        &[
+            "1|2026-10-25 00:30:00|2026-07-01 10:00:00|1792888200",
+            "2|2026-06-30 22:00:00|2026-07-01 10:00:00|1782856800",
+            "4|2026-10-25 01:30:00|2026-07-01 10:00:00|1792891800",
+        ],
+    )
+    .await;
+    c.run("SET time_zone='Europe/Berlin'").await;
+    for hint in ["", "IGNORE INDEX (ts)"] {
+        let q = format!("SELECT id FROM z {hint} WHERE ts = '2026-10-25 02:30:00' ORDER BY id");
+        c.is(&q, &["1", "4"]).await;
+        let q = format!("SELECT id FROM z {hint} WHERE ts > '2026-10-25 02:29:59' ORDER BY id");
+        c.is(&q, &["1", "4"]).await;
+        let q = format!("SELECT id FROM z {hint} WHERE ts < '2026-10-25 02:30:00' ORDER BY id");
+        c.is(&q, &["2"]).await;
+    }
+    c.is("SELECT id FROM z WHERE ts = dt ORDER BY id", &["1", "2"])
+        .await;
+    c.is(
+        "SELECT min(ts), (SELECT max(ts) FROM z) FROM z",
+        &["2026-07-01 00:00:00|2026-10-25 02:30:00"],
+    )
+    .await;
+    // Clocks were set forward at 2:00.
+    c.fails(
+        "INSERT INTO z (id, ts) VALUES (5, '2026-03-29 02:30:00')",
+        1292,
+    )
+    .await;
+    c.run("SET sql_mode=''; INSERT INTO z (id, t3) VALUES (5, '2026-03-29 02:30:00.886')")
+        .await;
+    c.is(
+        "SHOW WARNINGS",
+        &["Warning|1299|Invalid TIMESTAMP value in column 't3' at row 1"],
+    )
+    .await;
+    c.is(
+        "SELECT t3 FROM z WHERE id = 5",
+        &["2026-03-29 03:00:00.886"],
+    )
+    .await;
+    // Changes, and columns that get the values of others.
+    c.run("INSERT INTO z (id, ts, dt, t3) VALUES (6, '2026-01-01 00:00:00', ts, dt)")
+        .await;
+    c.run("UPDATE z SET ts = ts + INTERVAL 1 HOUR, dt = ts WHERE id = 6")
+        .await;
+    c.run("INSERT INTO z (id) VALUES (6) ON DUPLICATE KEY UPDATE d = ts")
+        .await;
+    c.is(
+        "SELECT ts, dt, t3, d, default(d) FROM z WHERE id = 6",
+        &["2026-01-01 01:00:00|2026-01-01 01:00:00|2026-01-01 00:00:00.000|2026-01-01 01:00:00|2026-07-01 12:00:00"],
+    )
+    .await;
+    // Hints of changes too, and the default of a column is a moment.
+    c.run("INSERT /*+ SET_VAR(time_zone='+05:00') */ INTO z (id, ts) VALUES (7, '2026-01-01 05:00:00')")
+        .await;
+    c.run(
+        "UPDATE /*+ SET_VAR(time_zone='+05:00') */ z SET t3 = '2026-01-01 05:00:00' WHERE id = 7",
+    )
+    .await;
+    c.run("SET time_zone='+00:00'").await;
+    c.is(
+        "SELECT ts, t3, d FROM z WHERE id = 7",
+        &["2026-01-01 00:00:00|2026-01-01 00:00:00.000|2026-07-01 10:00:00"],
+    )
+    .await;
+    let made = c.rows("SHOW CREATE TABLE z").await.concat();
+    assert!(made.contains("DEFAULT '2026-07-01 10:00:00'"), "{made}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zero_dates_and_nulls() {
+    let server = server("zeros").await;
+    let mut c = client(&server);
+    c.run("USE s; CREATE TABLE z (id INT PRIMARY KEY, ts TIMESTAMP NULL, d DATE, a INT NOT NULL DEFAULT 5)")
+        .await;
+    c.run("SET sql_mode=''; INSERT INTO z (id, ts, d) VALUES (1, 0, '2026-00-01')")
+        .await;
+    let q = "SELECT date(ts), cast(ts AS DATE), cast(ts AS DATETIME), date(d), timestamp(d) FROM z";
+    c.is(
+        q,
+        &["0000-00-00|0000-00-00|0000-00-00 00:00:00|2026-00-01|2026-00-01 00:00:00"],
+    )
+    .await;
+    c.run("SET sql_mode='NO_ZERO_DATE'").await;
+    c.is(q, &["NULL|NULL|NULL|2026-00-01|2026-00-01 00:00:00"])
+        .await;
+    c.run("SET sql_mode='NO_ZERO_IN_DATE'").await;
+    c.is(
+        "SELECT date(d), cast(d AS DATE), timestamp(d) FROM z",
+        &["NULL|NULL|NULL"],
+    )
+    .await;
+    // NULL for a column without is an error for a single row, and after ON DUPLICATE KEY UPDATE of a query.
+    let set = "ON DUPLICATE KEY UPDATE a = nullif(1, 1)";
+    c.fails(&format!("INSERT INTO z (id) VALUES (1) {set}"), 1048)
+        .await;
+    c.fails(&format!("INSERT INTO z (id) SELECT 1 {set}"), 1048)
+        .await;
+    c.run(&format!("INSERT INTO z (id) VALUES (1), (2) {set}"))
+        .await;
+    c.is("SELECT id, a FROM z ORDER BY id", &["1|0", "2|5"])
+        .await;
+}
+
 const VIEWS: &str = "USE s; \
     CREATE TABLE t (a INT PRIMARY KEY, b VARCHAR(20), n INT); \
     CREATE TABLE u (a INT PRIMARY KEY, c INT); \
@@ -1121,7 +1177,7 @@ async fn signed_in(server: &Arc<Server>, user: &str) -> Client {
         host: "%".into(),
     };
     let catalog = server.db.catalog().await.unwrap();
-    c.0.sign_in(name, &catalog, false);
+    c.0.sign_in(name, &catalog, false).unwrap();
     c
 }
 
@@ -1233,9 +1289,81 @@ async fn passwords() {
         host: "%".into(),
     };
     let mut u = client(&server);
-    u.0.sign_in(name, &catalog, true);
+    u.0.sign_in(name, &catalog, true).unwrap();
     u.fails("SELECT 1", 1820).await;
     u.fails("ALTER USER root IDENTIFIED BY 'x'", 1820).await;
     u.run("ALTER USER USER() IDENTIFIED BY 'another'").await;
     u.is("SELECT 1", &["1"]).await;
+}
+
+/// Runs the books of a server until the end of the test.
+fn with_books(server: &Arc<Server>) {
+    let server = server.clone();
+    tokio::spawn(async move { server.keep_books(std::future::pending()).await });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn limits_of_accounts() {
+    let one = server("limits").await;
+    let two = serving(one.db.beside(None));
+    with_books(&one);
+    with_books(&two);
+    let mut root = client(&one);
+    root.run(
+        "DROP USER IF EXISTS u; CREATE USER u WITH MAX_USER_CONNECTIONS 2; GRANT ALL ON s.* TO u; \
+         CREATE TABLE s.t (a INT PRIMARY KEY)",
+    )
+    .await;
+    let a = signed_in(&one, "u").await;
+    let mut b = signed_in(&two, "u").await;
+    let refused = async |server: &Arc<Server>| {
+        let catalog = server.db.catalog().await.unwrap();
+        let e = client(server)
+            .0
+            .sign_in(AccountName::parse("u"), &catalog, false)
+            .unwrap_err();
+        assert_eq!(sent(&e).code, 1226);
+    };
+    tokio::time::sleep(Duration::from_secs(11)).await; // until both have told the other
+    refused(&one).await;
+    refused(&two).await;
+    drop(a);
+    let _a = signed_in(&one, "u").await;
+    root.is(
+        "SELECT max_user_connections, connections, max_request_units FROM \
+         information_schema.fundb_accounts WHERE user = 'u'",
+        &["2|2|NULL"],
+    )
+    .await;
+
+    // A transaction that writes is a unit, and what was used before the limit is free.
+    root.run("ALTER USER u REQUEST_UNITS 20 BURST_REQUEST_UNITS 20 BURST_SECONDS 1")
+        .await;
+    b.run("SELECT a FROM s.t").await; // the other server learns of it
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let begin = Instant::now();
+    for i in 0..80 {
+        b.run(&format!("INSERT INTO s.t VALUES ({i})")).await;
+    }
+    let time = begin.elapsed().as_secs_f64();
+    assert!((2.5..8.0).contains(&time), "{time} seconds for 80 rows");
+    // Nobody waits any more once the limit is gone.
+    root.run("ALTER USER u REQUEST_UNITS 0").await;
+    let begin = Instant::now();
+    for i in 80..160 {
+        b.run(&format!("INSERT INTO s.t VALUES ({i})")).await;
+    }
+    assert!(begin.elapsed() < Duration::from_secs(3));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    for table in ["fundb_accounts", "fundb_account_usage"] {
+        let sql = format!(
+            "SELECT SUM(write_transactions), SUM(statements) >= 161, \
+             SUM(throttled_milliseconds) > 2000, SUM(request_units) >= 160 FROM \
+             information_schema.{table} WHERE user = 'u'"
+        );
+        root.is(&sql, &["160|1|1|1"]).await;
+    }
+    // Others only see their own.
+    b.is("SELECT user FROM information_schema.fundb_accounts", &["u"])
+        .await;
 }

@@ -24,6 +24,8 @@ pub struct Shared {
     pub found_rows: u64,
     pub row_count: i64,
     pub schema: Option<Arc<str>>,
+    /// Why JSON_SCHEMA_VALID last was false.
+    pub unfit: String,
     pub user: String,
     pub host: String,
     /// What CURRENT_USER() and CURRENT_ROLE() return.

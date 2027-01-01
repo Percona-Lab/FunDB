@@ -3,8 +3,10 @@
 
 use super::spell::Around;
 use crate::bind::{bare, restored, time_of};
+use crate::clause::marked;
 use crate::describe::quote_name;
 use crate::error::unsupported;
+use crate::functions::{Otherwise, clauses};
 use crate::origins::Origins;
 use fundb_engine::Result;
 use fundb_parser::{
@@ -718,6 +720,29 @@ impl<'n> Printer<'n> {
                     self.put("from ");
                 }
                 self.expr(of)?;
+                self.put(")");
+            }
+            ("json_value", [of, path, rest @ ..]) => {
+                let c = clauses(rest.first().and_then(marked).unwrap_or(""))?;
+                self.put("json_value(");
+                self.list([of, path], ",")?;
+                let to = c.to.map_or("char(512)".into(), |t| cast_type(&t));
+                self.put(&format!(
+                    " returning {}",
+                    to.replace(" charset utf8mb4", "")
+                ));
+                for (o, word) in [(&c.empty, "empty"), (&c.wrong, "error")] {
+                    match o {
+                        Otherwise::Unsaid => continue,
+                        Otherwise::Null => self.put(" null"),
+                        Otherwise::Error => self.put(" error"),
+                        Otherwise::Default(e) => {
+                            self.put(" default ");
+                            self.expr(e)?;
+                        }
+                    }
+                    self.put(&format!(" on {word}"));
+                }
                 self.put(")");
             }
             ("convert", [of, Ast::Value(charset)]) => {

@@ -9,15 +9,17 @@ use crate::locks::{Locks, SharedLocks};
 use crate::long::Leases;
 use crate::measures::{Commits, REASONS};
 use crate::schemas::{Catalog, Catalogs, METADATA_VERSION, stamp};
+use crate::speed::Speeds;
 use crate::spread::Spread;
 use crate::statistics::Sampled;
 use crate::table::Table;
 use crate::txn::Txn;
+use crate::usage::Meter;
 use crate::value::Value;
 use crate::versions::Versions;
 use fundb_fdb as fdb;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Finds the part of a partitioned table for a row. Expressions decide that, which this crate
 /// does not know.
@@ -79,10 +81,13 @@ pub(crate) struct Engine {
     pub most_noted: i64,
     most_locks: usize,
     pub sampled: Mutex<Sampled>,
+    pub speeds: Speeds,
     pub commits: Spread<Commits>,
     /// How often something began again, for each of `REASONS`.
     pub again: [AtomicU64; REASONS.len()],
     pub most_sampled: usize,
+    /// That of the tenant to which the instance belongs.
+    pub payer: OnceLock<Arc<Meter>>,
 }
 
 /// How long a transaction may take, in milliseconds.
@@ -118,9 +123,11 @@ impl Database {
             most_noted: o.most_noted,
             most_locks: o.most_locks,
             sampled: Mutex::default(),
+            speeds: Speeds::default(),
             commits: Spread::default(),
             again: Default::default(),
             most_sampled: o.most_sampled,
+            payer: OnceLock::new(),
         }))
     }
 
@@ -161,6 +168,11 @@ impl Database {
 
     pub fn keyspace(&self) -> &Keyspace {
         &self.0.ks
+    }
+
+    /// Who pays for everything that is done in this instance, if it belongs to a tenant.
+    pub fn payer(&self) -> Option<&Arc<Meter>> {
+        self.0.payer.get()
     }
 
     pub fn locks(&self) -> &Locks {

@@ -1,0 +1,113 @@
+//! That plans read no more rows than they have to, and that results do not depend on them. They need
+//! a FoundationDB, which FDB_CLUSTER_FILE names.
+
+mod common;
+
+use common::*;
+
+/// How many rows and index entries a statement reads once its tables have statistics.
+async fn read(c: &mut Client, sql: &str) -> u64 {
+    c.rows(sql).await;
+    let mut n = [0; 2];
+    for n in &mut n {
+        let r = c.rows("SHOW GLOBAL STATUS LIKE 'Innodb_rows_read'").await;
+        *n = r[0].split_once('|').unwrap().1.parse().unwrap();
+        c.rows(sql).await;
+    }
+    n[1] - n[0]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exists_beside_other_conditions() {
+    let server = server("exists").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE a (id INT PRIMARY KEY, k INT, g INT);
+         CREATE TABLE b (id INT PRIMARY KEY, k INT, d DECIMAL(6,1), KEY (d));
+         INSERT INTO a WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i+1 FROM n WHERE i<900)
+             SELECT i, IF(i%9=0, NULL, i), i%3 FROM n;
+         INSERT INTO b SELECT id, IF(id%5=0, NULL, id*2), id/2 FROM a",
+    )
+    .await;
+    // One run for all rows, whatever the limit in it says.
+    let of = "SELECT COUNT(*), SUM(id) FROM a WHERE g=5 OR EXISTS";
+    for inner in [
+        "b.k=a.k",
+        "b.k=a.k LIMIT 1",
+        "a.k=b.k AND b.id>0 ORDER BY b.d",
+    ] {
+        let sql = format!("{of} (SELECT * FROM b WHERE {inner})");
+        let n = read(&mut c, &sql).await;
+        assert!(n <= 1800, "{sql}: {n}");
+        c.is(&sql, &["320|144000"]).await;
+    }
+    // What was found out is there after sorting too.
+    let order = "k IN (SELECT k FROM b)";
+    let sql = format!("SELECT id, {order} FROM a WHERE id < 5 ORDER BY {order}, id");
+    c.is(&sql, &["1|NULL", "3|NULL", "2|1", "4|1"]).await;
+    // By the index for the few rows that need it.
+    let sql = "SELECT id, EXISTS (SELECT * FROM b WHERE b.d=a.k) FROM a WHERE id IN (3, 9, 800)";
+    assert!(read(&mut c, sql).await <= 6);
+    c.is(sql, &["3|1", "9|0", "800|0"]).await;
+    // NULL is equal to nothing, also for NOT.
+    c.is(
+        "SELECT SUM(EXISTS (SELECT 1 FROM b WHERE b.k=a.k)), SUM(NOT EXISTS (SELECT 1 FROM b \
+         WHERE b.k=a.k)), SUM(EXISTS (SELECT 1 FROM b WHERE b.k=a.k AND b.id<0)) FROM a",
+        &["320|580|0"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn estimates_know_what_is_computed() {
+    let server = server("estimates").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE day (id INT PRIMARY KEY, d DATE, y INT, m INT, KEY (d));
+         INSERT INTO day WITH RECURSIVE n AS (SELECT 0 i UNION ALL SELECT i+1 FROM n WHERE i<999)
+             SELECT i, DATE '2020-01-01' + INTERVAL i DAY, 2020 + i DIV 366, i DIV 30 FROM n;
+         CREATE TABLE sale (id INT PRIMARY KEY, day INT, KEY (day));
+         INSERT INTO sale SELECT a.id*4+b.id, a.id*4+b.id FROM day a JOIN day b ON b.id<4 WHERE a.id<250",
+    )
+    .await;
+    // Few days, so that their sales are looked up, by an index for the days too.
+    for of in [
+        "d >= DATE '2022-09-01' - INTERVAL 3 DAY AND d < DATE '2022-09-01' + INTERVAL 1 DAY",
+        "d BETWEEN CAST('2022-08-29' AS DATE) AND ADDDATE('2022-08-29', 3)",
+    ] {
+        let sql = format!("SELECT COUNT(*) FROM day JOIN sale ON day=day.id WHERE {of}");
+        let n = read(&mut c, &sql).await;
+        assert!(n <= 16, "{sql}: {n}");
+        c.is(&sql, &["4"]).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn index_hints() {
+    let server = server("hints").await;
+    let mut c = client(&server);
+    c.run(
+        "USE s; CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, c INT, KEY a (a), KEY b (b));
+         INSERT INTO t WITH RECURSIVE n AS (SELECT 0 i UNION ALL SELECT i+1 FROM n WHERE i<899)
+             SELECT i, i DIV 10, i%3, i FROM n",
+    )
+    .await;
+    // Ten rows have this a, 300 this b, and an entry of an index counts beside its row.
+    for (hint, least, most) in [
+        ("", 10, 20),
+        ("USE INDEX (b)", 300, 900),
+        ("FORCE INDEX (b)", 300, 600),
+        ("IGNORE INDEX (a)", 300, 900),
+        ("FORCE INDEX FOR JOIN (b)", 300, 600),
+        ("IGNORE INDEX FOR ORDER BY (a)", 10, 20),
+        ("USE INDEX ()", 900, 900),
+        ("USE INDEX (PRIMARY)", 900, 900),
+        ("USE INDEX (a, b) IGNORE INDEX (b)", 10, 20),
+    ] {
+        let sql = format!("SELECT SUM(c) FROM t {hint} WHERE a=7 AND b=1");
+        let n = read(&mut c, &sql).await;
+        assert!((least..=most).contains(&n), "{sql}: {n}");
+        c.is(&sql, &["298"]).await;
+    }
+    c.fails("SELECT 1 FROM t USE INDEX (nope)", 1176).await;
+}

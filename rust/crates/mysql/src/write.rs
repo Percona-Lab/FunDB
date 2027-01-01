@@ -3,13 +3,13 @@
 use crate::bind::bare;
 use crate::convert::{assign_in, bad_null, default_in, largest, usual};
 use crate::emit::{Layout, Leaf};
-use crate::error::{error, unknown_column, unsupported};
+use crate::error::{code, error, unknown_column, unsupported};
 use crate::expr::{Build, Expr, Node, SOURCES, SUBQUERY};
 use crate::front::{Cx, Front, first};
 use crate::functions::{at_start, to_session};
 use crate::path::{Path, paths};
 use crate::plan::{Aim, Needs, Planner, appended, one_row};
-use crate::query::{Block, Source, SourceColumn};
+use crate::query::{Block, Hinted, Source, SourceColumn};
 use crate::rules::{COMPUTED, Given, Row, Rules, computed, is_computed};
 use crate::scope::{Binder, FIELDS, ORDER, Scope, WHERE, written};
 use crate::stage::Stage;
@@ -214,7 +214,23 @@ pub fn store<'a>(cx: &mut Cx, arena: &'a Arena, a: &[Value<'a>]) -> Result<Value
         cx.warn(1265, text);
         v.s = s;
     }
-    assign_in(cx, c, &v, (row, flags & ADJUST != 0), arena)
+    assign_in(cx, c, &v, (row, flags & ADJUST != 0), arena).map_err(|e| match e {
+        // Only this error names the table too.
+        Error::Raised(e) if e.code == code::INVALID_JSON => {
+            let table = table_of(cx, &a[1]);
+            error(
+                e.code,
+                e.text.replace("column '", &format!("column '{table}.")),
+            )
+        }
+        e => e,
+    })
+}
+
+fn table_of(cx: &Cx, about: &Value) -> String {
+    let f = cx.front::<Front>().ok();
+    let table = f.and_then(|f| f.tables.get(about.n as usize >> 32));
+    table.map_or(String::new(), |t| t.name.clone())
 }
 
 /// The part of a text that there is room for, if that is not all.
@@ -433,6 +449,14 @@ impl Binder<'_> {
         }
     }
 
+    /// Whoever changes rows through a view needs the right for the table below it, too.
+    fn may_below(&self, view: Option<&Arc<Table>>, t: &Table, set: u64) -> Result<()> {
+        match (view, self.guard(&t.schema, &t.name)) {
+            (Some(v), Some(g)) if !g.has(set, true) => Err(crate::views::invalid(v)),
+            _ => Ok(()),
+        }
+    }
+
     /// The source and the column that a name in SET is for, and what that is of a table.
     fn assigned(
         &mut self,
@@ -451,12 +475,14 @@ impl Binder<'_> {
         if let Some(g) = self.guard_of(source) {
             g.need_column(p::UPDATE, &source.columns[c as usize].name)?;
         }
+        self.may_below(source.view.as_ref(), &base.table, p::UPDATE)?;
         Ok((s as usize, c, base))
     }
 
     fn value_for(&mut self, c: &catalog::Column, e: &Ast) -> Result<Expr> {
         if !is_default(e) {
-            return self.stored(e);
+            let e = self.stored(e)?;
+            return Ok(self.build.for_column(e, c.kind));
         }
         match default_value(&self.build, c)? {
             Some(e) => Ok(e),
@@ -582,6 +608,7 @@ impl Binder<'_> {
                 if let Some(g) = self.guard_of(s) {
                     g.need(p::DELETE)?;
                 }
+                self.may_below(s.view.as_ref(), t, p::DELETE)?;
                 check_table(t, &s.alias, "DELETE")?;
             }
             self.only_read(|s| from.contains(&s))?;
@@ -626,7 +653,8 @@ impl Binder<'_> {
         let source = &self.scopes[self.scopes.len() - 1].block.sources[0];
         self.is_stored(source)?;
         let mut view = None;
-        if source.view.is_some() {
+        let named = source.view.clone();
+        if named.is_some() {
             let mut given = vec![];
             for n in &x.columns {
                 let place = self.place_of(n);
@@ -644,6 +672,14 @@ impl Binder<'_> {
         let Some(table) = source.table().cloned() else {
             return Err(not_updatable(&source.alias, "INSERT"));
         };
+        let also = [
+            (x.is_replace, p::DELETE),
+            (!x.on_duplicate.is_empty(), p::UPDATE),
+        ];
+        let also = also.iter().filter(|m| m.0).map(|m| m.1);
+        for set in also.chain([p::INSERT]) {
+            self.may_below(named.as_ref(), &table, set)?;
+        }
         check_table(&table, &table.name, "INSERT")?;
         if *x.row_alias.o().as_str() == *table.name {
             let text = format!("Not unique table/alias: '{}'", table.name);
@@ -733,7 +769,10 @@ impl Binder<'_> {
                     allow_generated(&table, c, is_default(e))?;
                     let e = match is_default(e) {
                         true => self.default_in_row(column)?,
-                        false => self.stored(e)?,
+                        false => {
+                            let e = self.stored(e)?;
+                            self.build.for_column(e, column.kind)
+                        }
                     };
                     row.push(e);
                 }
@@ -920,7 +959,13 @@ fn has_no_key(b: &Block, mut targets: impl Iterator<Item = usize>) -> bool {
         let Some(t) = b.sources[i].table() else {
             return false;
         };
-        let all = paths(i as u32, t, &conditions, every & !(1 << i));
+        let all = paths(
+            i as u32,
+            t,
+            &conditions,
+            every & !(1 << i),
+            &Hinted::default(),
+        );
         all.iter().any(Path::is_narrow)
     };
     let never = |e: &Expr| e.known().is_some_and(|v| !crate::value::truth(&v));

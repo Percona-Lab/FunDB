@@ -61,7 +61,7 @@ func (s server) runView(q string) answer {
 	return a
 }
 
-var definer = regexp.MustCompile("DEFINER=`root`@`[^`]*` ")
+var definer = regexp.MustCompile("DEFINER=`[^`]*`@`[^`]*` ")
 
 func init() {
 	statements = slices.Concat(statements, []kind{

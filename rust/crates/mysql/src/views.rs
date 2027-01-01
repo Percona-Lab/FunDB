@@ -38,7 +38,7 @@ fn is_outdated(e: &Error) -> bool {
     )
 }
 
-fn invalid(t: &Table) -> Error {
+pub fn invalid(t: &Table) -> Error {
     let text = format!(
         "View '{}.{}' references invalid table(s) or column(s) or function(s) or definer/invoker of \
          view lack rights to use them",

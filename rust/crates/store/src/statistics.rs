@@ -7,7 +7,7 @@
 //! different values there are.
 
 use crate::access::{Access, RowBatch, Rows};
-use crate::catalog::{self, ColumnType, Counting};
+use crate::catalog::{self, Counting};
 use crate::compress::Dictionaries;
 use crate::database::{Database, Engine};
 use crate::failure::Result;
@@ -279,6 +279,13 @@ impl Database {
                 }
                 all.list.iter().map(|(t, _)| t.clone()).collect()
             };
+            if db.0.speeds.is_due() {
+                let all = tables.iter().filter_map(Weak::upgrade);
+                let size = |t: &Arc<Table>| t.statistics.get().map_or(0, |s| s.size);
+                if let Some(largest) = all.max_by_key(size) {
+                    db.measure(&largest).await;
+                }
+            }
             for t in tables {
                 let Some((t, s)) = t
                     .upgrade()
@@ -761,14 +768,7 @@ fn unknown(c: &catalog::Column) -> Value<'static> {
     let (kind, scale) = c.text_kind();
     Value {
         scale,
-        ..Value::text_of(
-            if c.kind == ColumnType::Json {
-                Kind::Null
-            } else {
-                kind
-            },
-            &[],
-        )
+        ..Value::text_of(kind, &[])
     }
 }
 
