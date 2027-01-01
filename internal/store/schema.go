@@ -437,6 +437,7 @@ type Catalog struct {
 	// of other keyspaces too.
 	version atomic.Pointer[[]byte]
 	own     []byte
+	branch  bool // it is that of a branch
 	Schemas map[string]*Schema
 	// Accounts are in the order in which they apply to clients.
 	Accounts []*Account

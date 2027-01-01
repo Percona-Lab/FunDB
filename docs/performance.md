@@ -131,6 +131,9 @@ What it means for FunDB: whoever scans rows that were just deleted also pays for
 
 ## Ideas not built
 
+* **Reading only the definitions that changed.** After each schema change, every server reads the definitions of all tables again. It decodes only those that
+  differ, but with 5,000 tables the reading alone takes most of the 30 ms that a `CREATE TABLE` needs, instead of 10. A list of changes, each under a key with its commit version, would
+  tell a server which ones to read.
 * **Dense keys as ranges.** If a join looks up ids that are close together, a range that also returns some others is cheaper than single rows, up to about a dozen for one. The
   statistics know the density of the keys.
 * **`getMappedRange`** lets the storage server follow an index to the rows, one round trip instead of two. It needs index entries in FoundationDB's tuple format, and FunDB's are not.

@@ -48,6 +48,7 @@ Everything, as this is the first release. The [front page](../README.md#what-wor
 * **Packages** for Debian, Ubuntu and RHEL-like systems, and a container image: [installing](operations.md#installing). `fundb-setup single` sets up a machine.
 * **Metrics, a dashboard, an [MCP server and skills](agents.md)** for AI agents.
 * **Faster queries** where many rows are looked up by key: joins, `LEFT JOIN`, and `LIMIT` over an index. Small transactions of few connections also wait less. The database of a real web application needs 22% less time per day; [what we found](performance.md).
+* **Schema changes with thousands of tables** take a third of the time or less: a cluster with 5,000 tables needed 105 ms for a `CREATE TABLE` and now 33 ms. Definitions that did not change are not decoded again.
 * **Indexes on empty tables** are added in one transaction instead of several, which takes about 40% less time. Migrations of frameworks add many.
 
 ### Fixed

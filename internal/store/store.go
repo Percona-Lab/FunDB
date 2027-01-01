@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -617,10 +618,24 @@ func (t *Txn) Retry(err fdb.Error) error {
 	return nil
 }
 
+// unchanged returns the table of c if b is its definition and nothing else decides what it
+// is, else nil. Nobody changes a table that is in a catalog, so the next one can have it too.
+func (c *Catalog) unchanged(schema, name string, b []byte) *Table {
+	if c == nil || c.Schemas[schema] == nil {
+		return nil
+	}
+	t := c.Schemas[schema].Tables[name]
+	if t == nil || !bytes.Equal(t.encoded, b) ||
+		slices.ContainsFunc(t.Columns, func(c *Column) bool { return c.Compression != nil && c.Compression.Dictionary != 0 }) {
+		return nil
+	}
+	return t
+}
+
 // loadCatalog reads all definitions. It must not make the transaction conflict
 // with every change of any of them: Commit adds the tables that matter.
 func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
-	c := &Catalog{Schemas: map[string]*Schema{}}
+	c, before := &Catalog{Schemas: map[string]*Schema{}, branch: d.IsBranch()}, d.CachedCatalog()
 	c.version.Store(&version)
 	opts := fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}
 	schemas := tr.GetRange(prefixRange(d.ks.schemas()), opts)
@@ -660,19 +675,25 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 			return nil, err
 		}
 		schema, name := t[0].(string), t[1].(string)
+		s := c.Schemas[schema]
+		if s == nil {
+			return nil, fmt.Errorf("table %s.%s has no schema", schema, name)
+		}
+		// Most definitions are those of before, and with thousands of them decoding takes longer than
+		// all the rest of a change.
+		if old := before.unchanged(schema, name, kv.Value); old != nil && before.branch == c.branch {
+			s.Tables[name] = old
+			continue
+		}
 		def := &Table{}
 		if err := decodeTable(kv.Value, def); err != nil {
 			return nil, fmt.Errorf("definition of %s.%s: %w", schema, name, err)
 		}
 		def.encoded = kv.Value
-		if d.IsBranch() {
+		if c.branch {
 			def.LogCopy = LogComplete // a branch has no log
 		}
 		def.bind(d.ks, schema, name)
-		s := c.Schemas[schema]
-		if s == nil {
-			return nil, fmt.Errorf("table %s.%s has no schema", schema, name)
-		}
 		s.Tables[name] = def
 	}
 	if b, err := binlog.Get(); err != nil {
@@ -688,7 +709,7 @@ func (d *DB) loadCatalog(tr fdb.Snapshot, version []byte) (*Catalog, error) {
 	if kvs, err = dictionaries.GetSliceWithError(); err != nil {
 		return nil, err
 	}
-	if err = c.loadDictionaries(kvs, d.CachedCatalog()); err != nil {
+	if err = c.loadDictionaries(kvs, before); err != nil {
 		return nil, err
 	}
 	if kvs, err = systems.GetSliceWithError(); err != nil {
