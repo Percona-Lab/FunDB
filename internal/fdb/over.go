@@ -89,10 +89,10 @@ type overSource struct {
 
 // step returns which stage of a Past has given the latest answer, 0 for none.
 func (s *overSource) step() int {
-	if s.it == nil || s.it.old == nil || s.it.old.stage == nil {
+	if s.it == nil || s.it.old == nil {
 		return 0
 	}
-	return s.it.old.stage.step
+	return s.it.old.step
 }
 
 // again reads what is left from the beginning, at a later stage.

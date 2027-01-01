@@ -443,6 +443,7 @@ type pastMerge struct {
 	fresh      bool     // the sources have only been asked
 	own        []string // written by the transaction itself
 	kv         KeyValue
+	step       int // the stage that kv is from, or that had nothing more
 	err        error
 }
 
@@ -507,7 +508,7 @@ func (m *pastMerge) first() error {
 	for m.fresh {
 		m.fresh = false
 		for _, s := range m.sources {
-			if err := m.step(s); err != nil {
+			if err := m.move(s); err != nil {
 				if err = m.again(err); err != nil {
 					return err
 				}
@@ -558,9 +559,9 @@ func (m *pastMerge) entry(s *pastSource) (*KeyValue, error) {
 	return &s.kvs[0], nil
 }
 
-// step moves a source to its next key. In the history, that is one with an entry after
+// move moves a source to its next key. In the history, that is one with an entry after
 // the version, of which the first counts.
-func (m *pastMerge) step(s *pastSource) error {
+func (m *pastMerge) move(s *pastSource) error {
 	s.key, s.value = nil, nil
 	for {
 		e, err := m.entry(s)
@@ -598,6 +599,7 @@ func (m *pastMerge) advance() bool {
 		if m.err = m.first(); m.err != nil {
 			break
 		}
+		m.step = m.stage.step // there can be another one below
 		var key, value []byte
 		found, own := false, false
 		if len(m.own) > 0 {
@@ -636,7 +638,7 @@ func (m *pastMerge) advance() bool {
 		}
 		for _, s := range m.sources {
 			if s.key != nil && bytes.Equal(s.key, key) {
-				if err := m.step(s); err != nil {
+				if err := m.move(s); err != nil {
 					if m.err = m.again(err); m.err != nil {
 						return true
 					}
