@@ -18,9 +18,9 @@
 #   gotpcc       TPC-C with go-tpc, including its consistency checks
 #   h ch ssb ds  analytical queries compared with MySQL: TPC-H, CH-benCHmark,
 #                Star Schema Benchmark, TPC-DS
-#   random       new random statements compared with MySQL: joins, subqueries and
-#                queries in FROM and WITH in each other, and TIMESTAMP columns in
-#                all time zones. SEED repeats a run
+#   random       new random statements of all kinds compared with MySQL: queries in
+#                each other, changes, definitions, views, functions, time zones.
+#                SEED repeats a run
 #   drivers      what drivers of applications get from FunDB and from MySQL,
 #                see test/drivers
 #   wordpress    WordPress' own tests that use the database
@@ -137,8 +137,8 @@ if wants "sysbench tpcc gotpcc h ch ssb ds random drivers wordpress"; then
     SEED=${SEED:-$RANDOM}
     say "random statements, SEED=$SEED"
     (cd rust/reference/statements && go build -o "$OUT/statements" .) || exit 1
-    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -kinds "joins,joins change,zones,zones change,views,views change" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
-    printf 'random\tsame as MySQL\t%d\t1\n' "$(grep -c '^different: map\[\]$' "$OUT/random.log")" >> "$RESULTS"
+    "$OUT/statements" -seed "$SEED" -count "${RANDOM_COUNT:-20000}" -results "$OUT/random.tsv" "fundb=root@tcp(127.0.0.1:$PORT)/" "mysql=$MYSQL_DSN" > "$OUT/random.log" 2>&1
+    sed 's/^/random\t/' "$OUT/random.tsv" >> "$RESULTS" || echo "random: no results, see $OUT/random.log" >&2
   fi
   if wants drivers; then
     say "drivers"
