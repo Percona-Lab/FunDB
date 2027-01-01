@@ -22,6 +22,7 @@ test/regression/run.sh -accept h ch       # these results are the expected ones 
 | `sysbench` | all OLTP tests | no errors |
 | `tpcc`, `gotpcc` | TPC-C with sysbench-tpcc and go-tpc | their consistency checks |
 | `h`, `ch`, `ssb`, `ds` | queries like those of TPC-H, CH-benCHmark, Star Schema Benchmark and TPC-DS | MySQL's answers |
+| `random` | new random statements in each run: joins, subqueries and queries in FROM and WITH inside each other. The log has the seed, and `SEED=n` repeats a run | MySQL 9.7 |
 | `wordpress` | the parts of WordPress' own test suite that use the database | the same tests on MySQL |
 | `mtr` | the test suites of MySQL 9.7, MySQL 8.0 and MariaDB 13.1, see [test/mtr](../mtr) | the answers of the server in question |
 

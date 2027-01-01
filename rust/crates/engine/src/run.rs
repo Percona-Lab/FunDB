@@ -89,6 +89,8 @@ pub struct Run<'r> {
     pub(crate) given: Option<Chunk>,
     /// The rows of recursive queries.
     pub(crate) logs: Vec<Log>,
+    /// The rows of queries that several steps read.
+    pub(crate) shared: Vec<Option<Vec<Chunk>>>,
     /// It has had a turn before.
     pub(crate) turned: bool,
 }
@@ -114,6 +116,7 @@ impl<'r> Run<'r> {
             most_rounds: 1000,
             given: None,
             logs: vec![],
+            shared: vec![],
             turned: false,
         }
     }
