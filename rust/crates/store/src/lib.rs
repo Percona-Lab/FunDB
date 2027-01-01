@@ -82,6 +82,7 @@ pub mod scan;
 pub mod schemas;
 pub mod shape;
 mod spans;
+pub mod spread;
 pub mod table;
 pub mod tuple;
 pub mod txn;

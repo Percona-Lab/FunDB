@@ -32,7 +32,7 @@ fn effect(word: &[u8]) -> Option<bool> {
     }
 }
 
-fn is_word(c: u8) -> bool {
+pub(crate) fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80
 }
 
