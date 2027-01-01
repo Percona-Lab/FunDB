@@ -683,7 +683,7 @@ impl Planner<'_> {
                     Box::new(steps::Through {
                         below: Box::new(steps::Distinct { below, of }),
                         pipe,
-                        counts: false,
+                        counts: steps::Counts::No,
                     })
                 }));
             }
