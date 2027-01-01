@@ -185,6 +185,8 @@ Writing code again means reading each line of it. This alone found mistakes that
   on names 47%.
 * **Async functions have rough edges.** The compiler could not prove that functions that take async closures may move between threads, so blocks that run again after a conflict are
   macros.
+* **Porting finds what was never used.** The Go version maintains functional indexes with each write, but no query reads them: in Rust a lookup in 100,000 rows takes
+  1.0 ms with the index and 9.6 ms without. No test had looked, as the results were right.
 * **Generated code stays generated.** The grammar has 19,000 lines. A program translates its actions and the syntax tree from the Go source, so they have no typing mistakes and can be made again.
 
 ## Effort

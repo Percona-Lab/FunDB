@@ -4,6 +4,7 @@
 //! (`Shape`), and the tree along with the types of the parameters and the settings that matter
 //! finds the plan (`Planned`).
 
+use crate::ddl::rewrite::rewritten;
 use crate::error::{error, unsupported};
 use crate::estimate::{Known, Test};
 use crate::expr::{Build, Expr};
@@ -17,12 +18,12 @@ use crate::scope::{Binder, FIELDS, Given, Scope, WHERE};
 use crate::stats::Pattern;
 use crate::text::{Normal, normalise};
 use crate::types::{Firm, Type};
-use crate::variables::Vars;
+use crate::variables::{COMPATIBILITY, Vars, reworded};
 use crate::write::{Change, Inserts};
 use fundb_engine::{Cache, Node, Operand, Result};
 use fundb_parser::{
-    self as parser, Expr as Ast, HintData, NodeRef, Parser, SelectLockType, SetOprNode, ShowStmt,
-    Stmt, deep,
+    self as parser, Expr as Ast, HintData, HintSetVar, NodeRef, Parser, SelectLockType, SetOprNode,
+    ShowStmt, Stmt, deep,
 };
 use fundb_store::table::Table;
 use fundb_store::{Catalog, Database, OwnedValue, Statistics, Value};
@@ -48,6 +49,10 @@ pub struct Shape {
     pub locks: bool,
     /// A query shares the locks of the rows that it reads.
     pub shares: bool,
+    /// The system variables that it reads, and whether it asks for the global values.
+    pub system: Vec<(Box<str>, bool)>,
+    /// The hints SET_VAR.
+    pub hints: Vec<HintSetVar>,
     /// Parameters that stand for literals on which the plan depends.
     fixed: Mutex<Vec<u32>>,
     has_fixed: AtomicBool,
@@ -83,6 +88,8 @@ impl Shape {
             tables: false,
             locks: false,
             shares: false,
+            system: vec![],
+            hints: vec![],
             fixed: Mutex::default(),
             has_fixed: AtomicBool::new(false),
         }
@@ -92,7 +99,23 @@ impl Shape {
     fn note(&mut self, n: NodeRef) {
         walk(n, &mut |n| match n {
             NodeRef::ParamMarkerExpr(x) => self.markers.push(x.offset),
-            NodeRef::TableName(_) => self.tables = true,
+            NodeRef::TableName(x) => {
+                self.tables = true;
+                let name = x.name.l().as_str();
+                if name.ends_with("variables") || name == "variables_info" {
+                    // It has global values.
+                    self.system.push((COMPATIBILITY.into(), true));
+                }
+            }
+            NodeRef::VariableExpr(x) if x.is_system => {
+                let name = x.name.as_str().to_ascii_lowercase();
+                self.system.push((name.into(), x.is_global));
+            }
+            NodeRef::TableOptimizerHint(x) => {
+                if let HintData::SetVar(v) = &x.hint_data {
+                    self.hints.push((**v).clone());
+                }
+            }
             NodeRef::SelectStmt(x) => {
                 let how = x.lock_info.as_ref().map(|l| l.lock_type);
                 match how.unwrap_or_default() {
@@ -144,6 +167,10 @@ pub struct Planned {
     pub tables: Vec<Arc<Table>>,
     /// The query has a LIMIT, so that `sql_select_limit` does not count.
     pub limited: bool,
+    /// A change with IGNORE, for which what would be errors in strict mode are warnings.
+    pub ignore: bool,
+    /// See `Changing::unsafe_rows`.
+    pub unsafe_rows: bool,
     /// Warnings about the text of the statement.
     pub notes: Vec<fundb_engine::Raised>,
     /// It can be used once only.
@@ -253,14 +280,17 @@ const OWN: [u32; 20] = [
 ];
 
 /// An error of the parser with the number and text that MySQL has for it.
-fn syntax(e: &parser::Error) -> fundb_engine::Error {
+pub fn syntax(e: &parser::Error, maria: bool) -> fundb_engine::Error {
     let code = e.code() as u32;
     match code {
         1115 => unsupported(String::from_utf8_lossy(e.message())),
         c if OWN.contains(&c) => error(c, String::from_utf8_lossy(e.message())),
         _ => {
             let text = e.full();
-            let text = String::from_utf8_lossy(&text);
+            let mut text = String::from_utf8_lossy(&text).into_owned();
+            if maria {
+                text = text.replacen("MySQL server version", "MariaDB server version", 1);
+            }
             error(
                 1064,
                 format!("You have an error in your SQL syntax; {text}"),
@@ -335,16 +365,42 @@ impl Statements {
     fn parse(&self, sql: &[u8], vars: &Vars) -> Result<Shape> {
         let mut p = Parser::new();
         p.sql_mode = vars.modes.flags;
-        let tree = p.parse(sql).map_err(|e| {
+        let own = rewritten(sql, vars.modes.ansi_quotes, vars.modes.no_escapes);
+        let mut tree = p.parse(own.as_deref().unwrap_or(sql));
+        if tree.is_err()
+            && !vars.modes.is_maria()
+            && let Some(other) = reworded(sql)?
+        {
+            tree = p.parse(other.as_bytes());
+        }
+        let tree = tree.map_err(|e| {
             let own = OWN.contains(&(e.code() as u32));
             match known_statement(sql).filter(|_| !own) {
                 Some(what) => unsupported(what),
-                None => syntax(&e),
+                None => syntax(&e, vars.modes.is_maria()),
             }
         });
-        let mut shape = Shape::of(tree?);
+        let mut tree = tree?;
+        for s in &mut tree {
+            // DESCRIBE of a table is another name of SHOW COLUMNS.
+            if let Stmt::Explain(x) = s
+                && let Some(Stmt::Show(_)) = &x.stmt
+                && let Some(show) = x.stmt.take()
+            {
+                *s = show;
+            }
+        }
+        let mut shape = Shape::of(tree);
         shape.id = self.next.fetch_add(1, Relaxed);
         Ok(shape)
+    }
+
+    /// The tree of a statement that was not read from a text.
+    pub fn prepared(&self, s: Stmt) -> Shape {
+        Shape {
+            id: self.next.fetch_add(1, Relaxed),
+            ..Shape::of(vec![s])
+        }
     }
 
     /// The tree of a text as it is. Trees of statements that come often are kept.
@@ -541,13 +597,13 @@ pub fn binder<'s>(vars: &'s Vars, schema: Option<&Arc<str>>, catalog: &Arc<Catal
         assigns: false,
         scopes: vec![],
         with: vec![],
+        indexed: false,
         may_count: false,
         counted: false,
         notes: vec![],
         recursions: 0,
         new_row: None,
         lost: None,
-        old_values: 0,
     }
 }
 
@@ -643,6 +699,12 @@ fn make(
             None
         }
     };
+    let ignore = match task {
+        Task::Change(Stmt::Insert(x)) => x.ignore_err,
+        Task::Change(Stmt::Update(x)) => x.ignore_err,
+        Task::Change(Stmt::Delete(x)) => x.ignore_err,
+        _ => false,
+    };
     let fields = block.as_ref().map(fields::of_block);
     if let Some(block) = &mut block {
         b.build.rewrite(block, &mut []);
@@ -662,9 +724,14 @@ fn make(
         numbers: vec![],
         serializable,
         depth: 0,
+        shared: vec![],
     };
+    let of_change = change.as_mut().and_then(Change::query);
+    if let Some(block) = block.as_mut().or(of_change) {
+        p.share(block)?;
+    }
     let (mut tables, mut out, mut limited) = (vec![], vec![], false);
-    let mut purpose = Purpose::Rows;
+    let (mut purpose, mut unsafe_rows) = (Purpose::Rows, false);
     let node = match (&block, &change) {
         (Some(block), _) => {
             limited = block.limit.is_some();
@@ -683,6 +750,7 @@ fn make(
                 Change::Delete(..) => Purpose::Delete,
             };
             tables = made.tables;
+            unsafe_rows = made.unsafe_rows;
             made.node
         }
         _ => return Err(fundb_engine::Error::Plan("nothing to plan")),
@@ -703,6 +771,8 @@ fn make(
         purpose,
         tables,
         limited,
+        ignore,
+        unsafe_rows,
         notes: b.notes,
         volatile: b.volatile,
         uses: b.uses,
@@ -727,14 +797,23 @@ fn registers(out: &[Operand]) -> Option<(usize, usize)> {
         .then_some((first, first + out.len()))
 }
 
-/// What is known of a statement that is only prepared: the columns of its result if it has one,
-/// and which parameters are numbers of rows.
+/// What is known of a statement that is only prepared.
+#[derive(Default)]
+pub struct Described {
+    /// Those of its result, if it has one.
+    pub columns: Option<Columns>,
+    /// The parameters that are numbers of rows.
+    pub limits: Vec<u32>,
+    /// Warnings about its text. They do not come again when it runs.
+    pub notes: Vec<fundb_engine::Raised>,
+}
+
 pub fn describe(
     shape: &Shape,
     vars: &Vars,
     schema: Option<&Arc<str>>,
     catalog: &Arc<Catalog>,
-) -> Result<(Option<Columns>, Vec<u32>)> {
+) -> Result<Described> {
     let mut b = binder(vars, schema, catalog);
     b.markers = shape.markers.clone();
     let unknown = Given {
@@ -745,7 +824,7 @@ pub fn describe(
     b.params = vec![unknown; shape.markers.len()];
     b.next_param = b.params.len() as u32;
     let Some(s) = shape.statements.first() else {
-        return Ok((None, vec![]));
+        return Ok(Described::default());
     };
     let block = match s {
         Stmt::Show(x) => Some(show(&mut b, vars, schema, x)?),
@@ -763,5 +842,9 @@ pub fn describe(
         }
         s => b.statement(s)?,
     };
-    Ok((block.as_ref().map(fields::of_block), b.limits))
+    Ok(Described {
+        columns: block.as_ref().map(fields::of_block),
+        limits: b.limits,
+        notes: b.notes,
+    })
 }

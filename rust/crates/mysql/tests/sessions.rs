@@ -16,16 +16,20 @@ async fn server(name: &str) -> Arc<Server> {
         keyspace: format!("sessions-{name}"),
         ..Options::default()
     });
+    let server = serving(db.await.unwrap());
+    let mut c = client(&server);
+    c.run("DROP DATABASE IF EXISTS s; CREATE DATABASE s").await;
+    server
+}
+
+fn serving(db: Database) -> Arc<Server> {
     let limits = Limits {
         memory: 1 << 30,
         session_memory: 64 << 20,
         trees: 4 << 20,
         plans: 4 << 20,
     };
-    let server = Arc::new(Server::new(db.await.unwrap(), limits));
-    let mut c = client(&server);
-    c.run("DROP DATABASE IF EXISTS s; CREATE DATABASE s").await;
-    server
+    Arc::new(Server::new(db, limits))
 }
 
 fn client(server: &Arc<Server>) -> Client {
@@ -281,6 +285,151 @@ async fn memory() {
     let sorted = "SELECT COUNT(*) FROM (SELECT DISTINCT CONCAT(x.v, y.id, REPEAT('x', 1000)) FROM t x, t y) q";
     c.fails(sorted, 1041).await;
     c.is("SELECT COUNT(*)>1000 FROM t", &["1"]).await;
+}
+
+/// The rows come in the order of an index if a condition uses it, as nothing else orders them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn indexes_of_new_tables() {
+    let server = server("indexes").await;
+    let mut c = client(&server);
+    let columns =
+        "k INT, v VARCHAR(10), g BIGINT AS (k*2), UNIQUE KEY (k), KEY (g), KEY ((LOWER(v)))";
+    c.run("USE s; CREATE TABLE n (id INT PRIMARY KEY); INSERT INTO n VALUES (1), (2), (3), (4)")
+        .await;
+    c.run(&format!(
+        "CREATE TABLE t1 (id INT PRIMARY KEY, {columns}); CREATE TABLE t2 LIKE t1; \
+         CREATE TABLE t3 (id INT PRIMARY KEY, {columns}) \
+         SELECT x.id+4*y.id+16*z.id+64*u.id AS id, 1000-x.id-4*y.id-16*z.id-64*u.id AS k, \
+         'x' AS v FROM n x, n y, n z, n u"
+    ))
+    .await;
+    for t in ["t1", "t2"] {
+        c.run(&format!(
+            "INSERT INTO {t} (id, k, v) SELECT id, k, v FROM t3"
+        ))
+        .await;
+    }
+    for t in ["t1", "t2", "t3"] {
+        c.run(&format!(
+            "UPDATE {t} SET v='A' WHERE id=130; UPDATE {t} SET v='b' WHERE id=129"
+        ))
+        .await;
+        for condition in [
+            "k IN (870, 871)",
+            "g IN (1740, 1742)",
+            "k*2 IN (1740, 1742)",
+            "LOWER(v) IN ('a', 'b')",
+        ] {
+            c.is(
+                &format!("SELECT id FROM {t} WHERE {condition}"),
+                &["130", "129"],
+            )
+            .await;
+        }
+        c.is(
+            &format!("SELECT id FROM {t} WHERE v IN ('A', 'b')"),
+            &["129", "130"],
+        )
+        .await;
+    }
+}
+
+/// Global values are for all servers, and for the sessions that begin after them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_variables() {
+    let one = server("globals").await;
+    let mut a = client(&one);
+    a.run("SET GLOBAL sort_buffer_size = DEFAULT; RESET PERSIST")
+        .await;
+    let other = serving(one.db.beside(None));
+    other.refresh().await.unwrap();
+    let mut b = client(&other);
+    a.run("SET GLOBAL sort_buffer_size = 40960, GLOBAL transaction_isolation = 'SERIALIZABLE'")
+        .await;
+    let both = "SELECT @@sort_buffer_size, @@global.sort_buffer_size, @@transaction_isolation";
+    b.is(both, &["262144|40960|REPEATABLE-READ"]).await;
+    let mut c = client(&other);
+    c.is(both, &["40960|40960|SERIALIZABLE"]).await;
+    c.0.reset().await.unwrap();
+    // Nothing is changed if a part is wrong.
+    a.fails(
+        "SET GLOBAL sort_buffer_size = 50000, GLOBAL max_connections = 'x'",
+        1232,
+    )
+    .await;
+    b.is("SELECT @@global.sort_buffer_size", &["40960"]).await;
+    a.run("SET PERSIST sort_buffer_size = 32769").await;
+    let stored = "SELECT * FROM performance_schema.persisted_variables ORDER BY 1";
+    let all = [
+        "sort_buffer_size|32769",
+        "transaction_isolation|SERIALIZABLE",
+    ];
+    b.is(stored, &all).await;
+    b.run("RESET PERSIST IF EXISTS max_connections; RESET PERSIST")
+        .await;
+    b.fails("RESET PERSIST max_connections", 3615).await;
+    a.is("SELECT @@global.sort_buffer_size", &["262144"]).await;
+    a.run("SET GLOBAL super_read_only = ON").await;
+    b.fails("CREATE TABLE s.t (i INT)", 1290).await;
+    a.run("SET GLOBAL super_read_only = OFF; SET GLOBAL read_only = OFF")
+        .await;
+    b.run("CREATE TABLE s.t (i INT)").await;
+}
+
+/// What a variable is depends on the mode of the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn modes_have_their_own_variables() {
+    let server = server("modes").await;
+    let mut a = client(&server);
+    a.is(
+        "SELECT @@max_error_count, VERSION() LIKE '9.7%'",
+        &["1024|1"],
+    )
+    .await;
+    a.fails("SELECT @@join_cache_level", 1193).await;
+    a.run("SET GLOBAL fundb_compatibility = 'mariadb'").await;
+    let mut b = client(&server);
+    b.is("SELECT @@max_error_count, @@join_cache_level", &["64|2"])
+        .await;
+    b.is("SELECT VERSION() LIKE '%-MariaDB-%'", &["1"]).await;
+    b.fails("SELECT @@super_read_only", 1193).await;
+    b.fails("SET PERSIST max_connections = 5", 1064).await;
+    a.run("SET GLOBAL fundb_compatibility = DEFAULT").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hints_set_variables() {
+    let server = server("hints").await;
+    let mut c = client(&server);
+    let sql = "SELECT /*+ SET_VAR(sort_buffer_size=64k) SET_VAR(sql_mode='') */ \
+        @@sort_buffer_size, @@sql_mode";
+    c.is(sql, &["65536|"]).await;
+    c.is("SELECT @@sort_buffer_size", &["262144"]).await;
+    for (hint, warning) in [
+        ("x=1", "3128"),
+        ("max_connections=1", "3637"),
+        ("sort_buffer_size=1", "1292"),
+        ("sort_buffer_size='a'", "1232"),
+    ] {
+        c.rows(&format!("SELECT /*+ SET_VAR({hint}) */ 1")).await;
+        let found = c.rows("SHOW WARNINGS").await;
+        assert!(found[0].contains(warning), "{hint}: {found:?}");
+    }
+}
+
+/// COMMIT AND CHAIN, and what completion_type makes of COMMIT.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transactions_follow_each_other() {
+    let server = server("chain").await;
+    let mut c = client(&server);
+    c.run("CREATE TABLE s.t (i INT); START TRANSACTION READ ONLY; COMMIT AND CHAIN")
+        .await;
+    c.fails("INSERT INTO s.t VALUES (1)", 1792).await;
+    c.run("ROLLBACK; INSERT INTO s.t VALUES (1)").await;
+    c.run("SET completion_type = CHAIN; BEGIN; COMMIT; INSERT INTO s.t VALUES (2)")
+        .await;
+    c.run("ROLLBACK AND NO CHAIN").await;
+    c.is("SELECT COUNT(*) FROM s.t", &["1"]).await;
 }
 
 /// Errors and warnings tell which parts of an expression were computed.
@@ -576,6 +725,156 @@ async fn values_of_the_query() {
     .await;
     c.fails("SELECT d FROM b WHERE k > 10 OR d IS NULL GROUP BY k", 1055)
         .await;
+}
+
+/// UPDATE IGNORE leaves rows out, WITH stands before changes, and errors name the right row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changes_in_part() {
+    let server = server("part").await;
+    let mut c = client(&server);
+    c.run(
+        "CREATE DATABASE p; USE p; CREATE TABLE t (id INT PRIMARY KEY, u INT UNIQUE, v VARCHAR(4))",
+    )
+    .await;
+    c.run("INSERT INTO t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, NULL, 'd')")
+        .await;
+    c.run("UPDATE IGNORE t SET u = u + 1").await;
+    c.is(
+        "SHOW WARNINGS",
+        &[
+            "Warning|1062|Duplicate entry '2' for key 't.u'",
+            "Warning|1062|Duplicate entry '3' for key 't.u'",
+        ],
+    )
+    .await;
+    c.is(
+        "SHOW WARNINGS LIMIT 1, 5",
+        &["Warning|1062|Duplicate entry '3' for key 't.u'"],
+    )
+    .await;
+    c.run("UPDATE IGNORE t SET id = id + 1 ORDER BY id DESC; UPDATE IGNORE t SET v = 1/0 WHERE id = 5").await;
+    c.is(
+        "SELECT * FROM t",
+        &["2|1|a", "3|2|b", "4|4|c", "5|NULL|NULL"],
+    )
+    .await;
+    c.run("WITH q AS (SELECT 3 x) UPDATE t SET v = 'q' WHERE id = (SELECT x FROM q)")
+        .await;
+    c.run("WITH q AS (SELECT 2 x) DELETE t FROM t JOIN q ON id = x")
+        .await;
+    c.is("SELECT id, v FROM t", &["3|q", "4|c", "5|NULL"]).await;
+
+    // A text that comes as it is from another VARCHAR column has its own error.
+    c.run("CREATE TABLE s (id INT PRIMARY KEY, v VARCHAR(20)); INSERT INTO s VALUES (1, 'x'), (2, 'longer')").await;
+    let cases = [
+        ("REPLACE INTO t (id, v) SELECT id, v FROM s", 1265, 2),
+        (
+            "REPLACE INTO t (id, v) SELECT id, CONCAT(v) FROM s",
+            1406,
+            2,
+        ),
+        ("UPDATE t SET v = 'longer' WHERE v = 'c'", 1406, 2),
+        (
+            "UPDATE t SET v = IF(id = 4, 'longer', '') ORDER BY id DESC",
+            1406,
+            2,
+        ),
+        (
+            "INSERT INTO t (id) SELECT id + 2 FROM s ON DUPLICATE KEY UPDATE v = s.v",
+            1265,
+            2,
+        ),
+    ];
+    for (text, code, row) in cases {
+        c.fails(text, code).await;
+        let all = c.rows("SHOW WARNINGS").await;
+        assert!(
+            all[0].ends_with(&format!(" at row {row}")),
+            "{text}: {all:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queries_in_changes() {
+    let server = server("inside").await;
+    let mut c = client(&server);
+    c.run("CREATE DATABASE i; USE i; CREATE TABLE t (id INT PRIMARY KEY, a INT DEFAULT 7, b INT)")
+        .await;
+    c.run("CREATE TABLE s (k INT PRIMARY KEY, n INT); INSERT INTO s VALUES (1, 10), (2, 20)")
+        .await;
+    // Values come from queries that may use the columns before them.
+    c.run("INSERT INTO t VALUES (1, (SELECT MAX(n) FROM s), a + 1), (2, DEFAULT(a), (SELECT n FROM s WHERE k = id))")
+        .await;
+    c.is("SELECT * FROM t", &["1|20|21", "2|7|20"]).await;
+    c.run("INSERT INTO t VALUES (2, 0, 1) AS n(x, y, z) ON DUPLICATE KEY UPDATE a = (SELECT n FROM s WHERE k = x), b = a + z")
+        .await;
+    c.run("UPDATE t SET a = 1, b = (SELECT SUM(n) FROM s WHERE k <= a) WHERE id = 1")
+        .await;
+    c.is("SELECT * FROM t", &["1|1|10", "2|20|21"]).await;
+    c.fails("INSERT INTO t VALUES (3, (SELECT MAX(a) FROM t), 1)", 1093)
+        .await;
+    c.fails("INSERT INTO t VALUES (3, 1, 1) AS n(x, y)", 1353)
+        .await;
+    c.fails("INSERT INTO t VALUES (3, 1, 1) AS n(x, x, z)", 1060)
+        .await;
+    c.fails("INSERT INTO t (id) VALUES (DEFAULT(id))", 1364)
+        .await;
+
+    c.run("SET sql_safe_updates = 1").await;
+    c.fails("UPDATE t SET a = 1", 1175).await;
+    c.fails("DELETE FROM t WHERE b > 1", 1175).await;
+    c.run(
+        "UPDATE t SET a = 1 WHERE b > 1 LIMIT 5; DELETE FROM t WHERE id = 2; DELETE FROM t WHERE 0",
+    )
+    .await;
+    c.is("SELECT COUNT(*) FROM t", &["1"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sets_of_rows() {
+    let server = server("sets").await;
+    let mut c = client(&server);
+    c.run("CREATE DATABASE e; USE e; CREATE TABLE a (v VARCHAR(5), n INT); CREATE TABLE b (v VARCHAR(5), n INT)")
+        .await;
+    c.run("INSERT INTO a VALUES ('x', 1), ('X', 1), (NULL, 2), ('y', 3), ('y', 3), ('y', 3)")
+        .await;
+    c.run("INSERT INTO b VALUES ('y', 3), (NULL, 2), ('z', 9)")
+        .await;
+    let cases: [(&str, &[&str]); 5] = [
+        ("TABLE a EXCEPT TABLE b", &["x|1"]),
+        (
+            "TABLE a EXCEPT ALL TABLE b ORDER BY n",
+            &["x|1", "X|1", "y|3", "y|3"],
+        ),
+        ("TABLE a INTERSECT TABLE b ORDER BY n", &["NULL|2", "y|3"]),
+        (
+            "TABLE a INTERSECT ALL TABLE b ORDER BY n",
+            &["NULL|2", "y|3"],
+        ),
+        // INTERSECT comes before UNION.
+        ("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3", &["1"]),
+    ];
+    for (sql, rows) in cases {
+        c.is(sql, rows).await;
+    }
+}
+
+/// What is wrong with the text of a statement is told when it is prepared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notes_of_prepare() {
+    let server = server("notes").await;
+    let mut c = client(&server);
+    c.run("PREPARE s FROM 'SELECT !1, 1/0'").await;
+    let all = c.rows("SHOW WARNINGS").await;
+    assert!(
+        all.len() == 1 && all[0].starts_with("Warning|1287|'!' is"),
+        "{all:?}"
+    );
+    c.run("EXECUTE s").await;
+    c.is("SHOW WARNINGS", &["Warning|1365|Division by 0"]).await;
+    c.run("SELECT !1").await;
+    assert_eq!(c.rows("SHOW WARNINGS").await.len(), 1);
 }
 
 /// A panic ends the statement and its transaction, and nothing else.

@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | `SET` | whoever changes the state | |
 //! | `UPDATING` | the task | the task sets `SET` or `GONE` |
-//! | `TAKING` | the callback | the callback sets `DONE` |
+//! | `TAKING` | the callback | the callback sets `DONE`, or the task sets `GONE` |
 //! | `DONE` | nobody, or the task after `UPDATING` | the cell belongs to the task |
 //! | `GONE` | nobody | the cell belongs to the callback, which frees it |
 //!
@@ -92,16 +92,13 @@ impl Waiting {
                 drop(old);
                 done
             }
-            Err(DONE) => true,
-            Err(_) => {
-                // The callback is about to wake the task that waited before.
-                cx.waker().wake_by_ref();
-                false
-            }
+            // The result is there. In the state TAKING the callback is still at work, and its thread may be
+            // stopped there for long, so the task does not wait for it: `leave` lets it free the cell.
+            Err(_) => true,
         }
     }
 
-    /// Gives up waiting.
+    /// Ends waiting, before or after the callback was called.
     fn leave(self) {
         let cell = self.cell();
         loop {
@@ -242,7 +239,7 @@ impl RawFuture {
             return Poll::Pending;
         }
         if let Some(w) = self.waiting.take() {
-            w.recycle();
+            w.leave();
         }
         Poll::Ready(())
     }
@@ -311,9 +308,9 @@ mod tests {
             while !cell.poll(&mut cx) {
                 thread::park(); // hangs if a wake is lost
             }
-            cell.recycle();
+            cell.leave();
             t.join().unwrap();
-            assert!(first.0.load(SeqCst) + second.0.load(SeqCst) <= 3);
+            assert!(first.0.load(SeqCst) + second.0.load(SeqCst) <= 1);
             drop(w2);
             assert_eq!(
                 (Arc::strong_count(&first), Arc::strong_count(&second)),
@@ -340,6 +337,25 @@ mod tests {
             t.join().unwrap();
             assert_eq!(Arc::strong_count(&c), 1, "a waker leaks");
         }
+    }
+
+    /// The thread of the callback is stopped while it has the waker.
+    #[test]
+    fn callback_is_late() {
+        let (c, w) = counter();
+        let cell = Waiting::new(w);
+        let at = cell.0;
+        // SAFETY: the cell exists until both sides are done with it. This is what `fired` does.
+        let (state, waker) = unsafe { (&(*at.as_ptr()).state, &(*at.as_ptr()).waker) };
+        state.store(TAKING, SeqCst);
+        assert!(cell.poll(&mut Context::from_waker(Waker::noop())));
+        cell.leave();
+        // SAFETY: as above.
+        drop(unsafe { (*waker.get()).take() });
+        assert_eq!(state.swap(DONE, SeqCst), GONE);
+        // SAFETY: the task has left the cell.
+        drop(unsafe { Box::from_raw(at.as_ptr()) });
+        assert_eq!((c.0.load(SeqCst), Arc::strong_count(&c)), (0, 1));
     }
 
     #[test]

@@ -57,7 +57,10 @@ pub const TABLE: &[Entry] = &[
         0,
         0,
         Returns::Session(NAME.always()),
-        |_, _, _| Ok(Value::string(crate::VERSION.as_bytes())),
+        |cx, _, _| {
+            let compat = cx.front::<Front>()?.modes.compat;
+            Ok(Value::string(crate::version(compat).as_bytes()))
+        },
     ),
     entry("found_rows", 0, 0, Returns::Session(NUMBER), |cx, _, _| {
         Ok(Value::int(cx.front::<Front>()?.shared().found_rows as i64))
@@ -121,6 +124,13 @@ fn choose(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
 fn nullif(b: &mut Build, args: Vec<Expr>) -> Result<Expr> {
     let Ok([l, r]) = <[Expr; 2]>::try_from(args) else {
         return Ok(Expr::null());
+    };
+    let year = l
+        .known()
+        .filter(|v| r.t.is_year() && v.is_integer() && (1..100).contains(&v.n));
+    let l = match year.map(|v| v.as_int()) {
+        Some(y) => Expr::literal(&Value::int(y + if y < 70 { 2000 } else { 1900 })),
+        None => l,
     };
     let mut t = l.t.nullable();
     t.truth = false;

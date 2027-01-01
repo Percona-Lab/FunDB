@@ -203,7 +203,7 @@ impl State<'_> {
             let mut out = Chunk::new(run.pool, &run.account, held, size, |held, values| {
                 copy_left(held, self.chunk.as_ref(), (n.width, &pairs), values)?;
                 let base = n.base as usize;
-                for (row, p) in values.chunks_mut(n.width).zip(&pairs) {
+                for (row, p) in values.chunks_mut(n.width.max(1)).zip(&pairs) {
                     if p.right != NOBODY {
                         let (chunk, i) = kept.places[p.right as usize];
                         let from = kept.chunks[chunk as usize].row(i);

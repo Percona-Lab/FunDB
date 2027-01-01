@@ -1190,3 +1190,15 @@ time(-101112)
 time(99999999)
 hour(20200101101112)
 hour(1e30)
+SELECT locate(x'a9',x'c3a9'), instr(x'c3a9',x'a9'), locate('a',x'c3a961'), locate(x'61','éa'), locate(_utf8mb4'a','éa'), instr(cast('éa' as binary),'a'), locate('a',cast('éa' as binary)), locate(cast('a' as binary),'éa')
+SELECT least(time'00:00:00.1', time'00:00:00.12'), least(timestamp'2001-01-01 00:00:00.1', timestamp'2001-01-01 00:00:00.12'), coalesce(time'00:00:00.1', time'00:00:00.12'), ifnull(timestamp'2001-01-01 00:00:00.1', timestamp'2001-01-01 00:00:00.12'), nullif(time'00:00:00.1', time'00:00:00.12')
+SELECT if(1,time'00:00:00.1', time'00:00:00.12'), case when 1 then timestamp'2001-01-01 00:00:00.1' else timestamp'2001-01-01 00:00:00.12' end, greatest(date'2001-01-01',timestamp'2001-01-01 00:00:00.12',timestamp'2001-01-01 00:00:01')
+SELECT concat(year('0000-01-01')), concat(coalesce(year('0000-01-01'),year('0000-01-01')))
+SELECT group_concat(b order by a) from (select 1 a,'x' b union all select 1,'y' union all select 0,'z' union all select 1,'w') t
+SELECT group_concat(distinct b order by a) from (select 1 a,'x' b union all select 1,'y' union all select 0,'z' union all select 1,'w' union all select 2,'x') t
+SELECT group_concat(distinct b order by b) from (select 1 a,'x' b union all select 1,'X' union all select 0,'z' union all select 1,'w' union all select 2,'x') t
+SELECT group_concat(b order by b) from (select 1 a,'x' b union all select 1,'X' union all select 0,'z' union all select 1,'w' union all select 2,'x') t
+SELECT least(y,1), concat(y), concat(year(d)), coalesce(y,'a'), left(y,2), hex(year(d)), locate('0',y), locate('é','abcé'), locate('','abc',4), locate('','abc',5), locate('b','abcb',3), instr(x'610062',x'00'), locate('a','a',0), locate('a','a',-1), locate('ss','aßb'), locate('ae','æ') FROM (SELECT CAST(0 AS YEAR) y, DATE'0000-01-01' d LIMIT 1) t
+SELECT -1 IN (a,18446744073709551615), -1 IN (18446744073709551615,0), a=18446744073709551615, -1 IN (u,0), i IN (18446744073709551615), i IN (18446744073709551615,5), i IN (u,5), u IN (i,5), u IN (-1,5), u IN (-1), i=u, i IN (u), i IN (u,1.5), i IN (u,'5') FROM (SELECT 1 a, CAST(-1 AS SIGNED) i, 18446744073709551615 u) t
+SELECT CASE i WHEN u THEN 1 ELSE 0 END, CASE -1 WHEN 18446744073709551615 THEN 1 ELSE 0 END, (i,1) IN ((u,1),(3,3)), (i,1)=(u,1), FIELD(i,u), FIELD(-1,18446744073709551615), i BETWEEN 0 AND u, INTERVAL(i,0,u), NULLIF(i,u), i IN (u,NULL), u NOT IN (i,NULL), i NOT IN (u,2) FROM (SELECT 1 a, CAST(-1 AS SIGNED) i, 18446744073709551615 u) t
+SELECT i IN (SELECT u), u IN (SELECT i), i IN (u, d), -1 IN (18446744073709551615,a,NULL), i IN (18446744073709551615, 2, a) FROM (SELECT 1 a, CAST(-1 AS SIGNED) i, 18446744073709551615 u, 1.0 d) t

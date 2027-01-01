@@ -43,6 +43,8 @@ pub struct Catalog {
     dictionaries: BTreeMap<Vec<u8>, catalog::Dictionary>,
     pub packing: Arc<Dictionaries>,
     pub long: Long,
+    /// The global values of system variables that were set.
+    pub settings: Arc<BTreeMap<Arc<str>, catalog::Setting>>,
     pub accounts: Arc<Accounts>,
     /// The version of the last change.
     pub(crate) own: Stamp,
@@ -72,6 +74,7 @@ impl Catalog {
         Catalog {
             schemas: schemas.collect(),
             packing: self.packing.clone(),
+            settings: self.settings.clone(),
             accounts: self.accounts.clone(),
             own: self.own,
             ..Catalog::default()
@@ -169,6 +172,13 @@ impl Catalog {
                 self.packing =
                     Arc::new(Dictionaries::new(self.dictionaries.values(), &self.packing));
             }
+            Some(&["m", "o", name]) => {
+                let all = Arc::make_mut(&mut self.settings);
+                match value {
+                    Some(b) => _ = all.insert(name.into(), catalog::decode(b).map_err(bad)?),
+                    None => _ = all.remove(name),
+                }
+            }
             Some(&["m", "u", user, host]) => {
                 let name = AccountName {
                     user: user.into(),
@@ -191,7 +201,7 @@ impl Catalog {
     ) -> Result<Catalog> {
         let own = view.get(&ks.version());
         let long = view.get(&ks.long());
-        let ranges = ["s", "t", "d", "u"].map(|kind| {
+        let ranges = ["s", "t", "d", "o", "u"].map(|kind| {
             let r = KeyRange::below(&ks.definitions(kind));
             view.get_range(&r.begin, &r.end, fdb::RangeOptions::all())
         });
@@ -244,6 +254,7 @@ impl Catalog {
             dictionaries: self.dictionaries.clone(),
             packing: self.packing.clone(),
             long: self.long.clone(),
+            settings: self.settings.clone(),
             accounts: self.accounts.clone(),
             own,
             stored: OnceLock::new(),

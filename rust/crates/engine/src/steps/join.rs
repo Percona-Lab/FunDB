@@ -109,13 +109,13 @@ pub(super) fn copy_left<'a>(
                 return Ok(());
             };
             let n = left.width();
-            for (row, p) in values.chunks_mut(width).zip(pairs) {
+            for (row, p) in values.chunks_mut(width.max(1)).zip(pairs) {
                 row[..n].copy_from_slice(left.row(p.left));
             }
         }
         Some(left) => {
             let n = left.width();
-            for (row, p) in values.chunks_mut(width).zip(pairs) {
+            for (row, p) in values.chunks_mut(width.max(1)).zip(pairs) {
                 copy_row(&held.arena, left.row(p.left), &mut row[..n])?;
             }
         }
